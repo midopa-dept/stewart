@@ -9,6 +9,12 @@
   싼 문법 검사 한 줄(.py ast · .json · .toml). 실행하지 않는다.
 - 생각 되돌려 보내기(가-5): STEWART_REASONING_PASSBACK = off(기본) | tool_turns(툴콜 차례만) | all — OpenAI 호환 길에서
   앞 assistant 메시지에 reasoning_content 를 남겨 서버(채팅 틀)가 다시 보게 한다. 실험 손잡이라 실사용·평가 모두 기본 끔.
+- 판 183: STEWART_PASSBACK_AUTO(기본 켬) — 환경 · 등급에 값이 없고 생각 켬이면 current_turn 으로 둔다(chat 길, 평가 run 길은 그대로).
+  P-* 기록에서 생각이 history 에 없는 stewart 는 걸음의 60–85% 를 생각 없이 냈고(pi 40%), 0 연속이 91걸음까지 갔다
+  (내부 기록). 칸 이름은 reasoning_content — 서빙 엔진(채팅 틀)은 이 칸만 읽는다(12-09 확인).
+  켜져 있으면 실을 생각을 다듬는다(trim_reasoning): 같은 · 가까운 되풀이 문단은 처음 하나만(판 169 규칙), 그래도
+  PASSBACK_MAX_CHARS 를 넘으면 뒤쪽만(행동 직전 판단). 메시지마다 한 번 정해져 뒤에 바뀌지 않는다(앞 접두 캐시가 산다).
+  되풀이 끊개가 걸린 걸음의 생각은 싣지 않는다(되돌려 넣은 생각에 되풀이가 있으면 다음 응답이 따라 한다 — HF #132).
 
 손잡이: STEWART_TOOLCALL_REPAIR(가-1·가-2)·STEWART_EDIT_FEEDBACK(가-3) = 0|1 이 이긴다, 없으면 실사용(chat·허브) 켬, 평가 길(run) 끔.
 """
@@ -32,14 +38,23 @@ def on(knob: str, interactive: bool, env=None) -> bool:
 
 
 PASSBACK_MODES = ("off", "tool_turns", "current_turn", "all")
+ENV_AUTO = "STEWART_PASSBACK_AUTO"   # 판 183
+PASSBACK_MAX_CHARS = 6000
 
 
-def passback(env=None, default: str | None = None) -> str:
-    """환경 STEWART_REASONING_PASSBACK 가 이긴다. 없으면 default(등급 think 칸 reasoning_passback — 판 123), 그것도 없으면 off."""
+def auto_on(env=None) -> bool:
+    """판 183: STEWART_PASSBACK_AUTO — 0 · off · false 만 끔."""
+    env = os.environ if env is None else env
+    return str(env.get(ENV_AUTO, "1")).strip().lower() not in ("0", "off", "false")
+
+
+def passback(env=None, default: str | None = None, thinking: bool = False) -> str:
+    """환경 STEWART_REASONING_PASSBACK 가 이긴다. 없으면 default(등급 think 칸 reasoning_passback — 판 123),
+    그것도 없으면 생각 켬 · STEWART_PASSBACK_AUTO 켬일 때 current_turn(판 183), 아니면 off."""
     env = os.environ if env is None else env
     v = env.get("STEWART_REASONING_PASSBACK")
     if v is None:
-        v = default or "off"
+        v = default or ("current_turn" if thinking and auto_on(env) else "off")
     v = str(v).strip().lower()
     return v if v in PASSBACK_MODES else "off"
 
@@ -47,6 +62,43 @@ def passback(env=None, default: str | None = None) -> str:
 def keep_reasoning(mode: str, think: str | None, has_calls: bool) -> bool:
     """current_turn(판 116): 툴콜이 있는 걸음의 생각을 남기되, 보낼 때 지난 차례 것은 뺀다(strip_old_turns)."""
     return bool(think) and (mode == "all" or (mode in ("tool_turns", "current_turn") and has_calls))
+
+
+def trim_reasoning(text: str, max_chars: int = PASSBACK_MAX_CHARS) -> tuple[str, int, int]:
+    """판 183: 되돌려 넣을 생각 다듬기 → (다듬은 글, 뺀 되풀이 문단 수, 뺀 글자 수). 같은 글이면 늘 같은 결과.
+    같은 문단(공백 · 대소문자 접음, REPEAT_MIN_CHARS 자 이상) · 가까운 문단(판 169: 글자 4-gram 자카드 NEAR_SIM 이상이고
+    새 파일 이름 · 식별자를 들고 오지 않음, NEAR_MIN_CHARS 자 이상)은 처음 하나만 남긴다. 그래도 max_chars 를 넘으면 뒤쪽만
+    남기고(앞이 잘렸다는 표시 한 줄), 자르는 자리는 그 안의 첫 줄바꿈으로 맞춘다."""
+    from . import think as TH
+    paras = re.split(r"\n[ \t]*\n", text or "")
+    kept, seen, groups, dup = [], set(), [], 0
+    for p in paras:
+        n = TH.norm_para(p)
+        if len(n) >= TH.REPEAT_MIN_CHARS:
+            if n in seen:
+                dup += 1
+                continue
+            seen.add(n)
+            nn = TH.near_norm(p)
+            if len(nn) >= TH.NEAR_MIN_CHARS:
+                sh, ids = TH.shingles(nn), TH.idents(p)
+                g = next((g for g in groups if TH.jaccard(sh, g["rep"]) >= TH.NEAR_SIM), None)
+                if g is not None and not (ids - g["ids"]):
+                    dup += 1
+                    continue
+                if g is not None:
+                    g["ids"] |= ids
+                else:
+                    groups.append({"rep": sh, "ids": set(ids)})
+        kept.append(p)
+    out = "\n\n".join(kept)
+    if len(out) > max_chars:
+        tail = out[-max_chars:]
+        k = tail.find("\n")
+        if 0 <= k < max_chars // 4:
+            tail = tail[k + 1:]
+        out = "[…]\n" + tail
+    return out, dup, max(0, len(text or "") - len(out))
 
 
 def strip_old_turns(messages: list[dict]) -> list[dict]:

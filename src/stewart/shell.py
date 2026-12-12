@@ -22,6 +22,7 @@ import secrets
 import shlex
 import subprocess
 import tempfile
+import threading
 import time
 import weakref
 from pathlib import Path
@@ -122,6 +123,118 @@ OUT_KEEP = 5_000_000      # 명령 하나의 출력을 메모리에 이만큼까
 BG_MAX = 4
 _LIVE: "weakref.WeakSet[Shell]" = weakref.WeakSet()
 
+# 판 181: 파이프 묶임 — `서버 start 2>&1 | tail -20` 에서 데몬으로 떨어져 나간 자식이 파이프 쓰기 끝을 쥐면 tail 이 EOF 를 못 받아
+# 명령이 상한(600초)까지 돌아오지 않았다(개발 과제에서 관찰). 출력 없이 STEWART_PIPE_HANG 초가 지나면 이 명령에서 생긴
+# 셸 자식을 본다: 남은 것이 파이프를 읽는 거르개(tail · grep 등)뿐이고(그 사이 셸은 건너뜀) CPU 도 늘지 않으면, 쓰는 쪽은 이미 끝났는데
+# 바깥(데몬)이 파이프를 쥔 것이다 — 그 거르개만 끝내 명령을 돌려받고 알림을 붙인다. 데몬은 건드리지 않는다. 0 · off 면 끔(판 180 그대로).
+ENV_PIPE_HANG = "STEWART_PIPE_HANG"
+PIPE_HANG_DEFAULT = 30.0
+HANG_EVERY_S = 2.0      # 의심이 서면 이 간격으로 다시 본다
+HANG_CONFIRM_S = 3.0    # 같은 거르개 · 같은 CPU 가 이만큼 이어지면 끝낸다
+FILTERS = frozenset(("tail", "head", "grep", "egrep", "fgrep", "rg", "cat", "tac", "sort", "uniq", "wc", "sed", "awk", "gawk", "mawk",
+                     "nawk", "tee", "cut", "tr", "less", "more", "column", "jq", "nl", "fold", "rev", "paste", "sponge", "ts",
+                     "xargs", "fmt", "expand", "iconv", "strings"))
+SHELLS = frozenset(("bash", "sh", "dash", "zsh", "ksh", "mksh", "ash", "busybox"))
+PIPE_HANG_NOTE = ("파이프 묶임: 출력 없이 {silent}초 — 남은 것이 파이프를 읽는 {cmds} 뿐이었다. 쓰는 쪽 명령은 끝났는데 데몬으로 떨어져 나간 "
+                  "자식이 파이프 쓰기 끝을 쥐고 있어 EOF 가 오지 않는 꼴이다. 그 {cmds} 만 끝냈다(띄운 데몬 · 서버는 그대로 두었다 — "
+                  "살았는지는 따로 확인). 거르개가 끝에 내려고 모아 둔 출력은 없다. 서버 · 데몬 시작은 run_shell(background=true) 로 하거나 "
+                  "`명령 > 파일 2>&1` 로 출력을 파일에 받은 뒤 그 파일을 읽어라")
+
+
+def pipe_hang_s(env=None) -> float:
+    """판 181: 파이프 묶임을 보기 시작할 무출력 초(0 = 끔). 기본 30, 사람 있는 차례에도 켬."""
+    v = str((os.environ if env is None else env).get(ENV_PIPE_HANG, "")).strip().lower()
+    if v in ("0", "off", "false", "no"):
+        return 0.0
+    try:
+        x = float(v) if v else PIPE_HANG_DEFAULT
+    except ValueError:
+        x = PIPE_HANG_DEFAULT
+    return max(0.0, x)
+
+
+ENV_HANDOFF = "STEWART_SHELL_HANDOFF"   # 판 182 ②
+HANDOFF_NOTE = ("시간 초과 {t:g}초 — 명령은 끝내지 않고 백그라운드 작업 {bid} 로 넘겼다(계속 돈다). 같은 계산을 다시 띄우지 말고 "
+                "이 작업을 기다리거나(shell_output) 끝내라(shell_kill). 새 셸은 cd·export 직전 상태(내보내지 않은 변수·함수는 사라짐)")
+HANDOFF_FULL = " (백그라운드 작업이 꽉 차 넘기지 못했다)"
+
+
+def handoff_on(env=None) -> bool:
+    """판 182 ②: 시간 초과 때 셸을 백그라운드 작업으로 넘기나. 기본 켬(사람 있는 차례 포함), 0 · off 면 옛 길(묶음째 끝냄). POSIX 만."""
+    if osdep.IS_WIN:
+        return False
+    v = str((os.environ if env is None else env).get(ENV_HANDOFF, "")).strip().lower()
+    return v not in ("0", "off", "false", "no")
+
+
+def _pump(b: dict, reader, pend: bytes, needle: bytes) -> None:
+    """판 182 ②: 넘긴 셸의 출력을 작업 기록 파일로 옮겨 적는다. 끝 표지 줄을 보면 종료 코드를 b["rc"] 에 넣고 그 뒤는 적지 않는다.
+    EOF 에서 끝난다(넘길 때 stdin 을 닫아, 명령이 끝나면 셸이 표지를 찍고 스스로 끝난다)."""
+    try:
+        with open(b["log"], "ab") as f:
+            def take(data: bytes) -> bytes:
+                i = data.find(needle)
+                if i < 0:
+                    keep = len(needle) - 1                      # 조각에 걸친 표지를 놓치지 않게 꼬리를 남긴다
+                    if len(data) > keep:
+                        f.write(data[:len(data) - keep])
+                        f.flush()
+                        return data[len(data) - keep:]
+                    return data
+                f.write(data[:i])
+                f.flush()
+                j = data.find(b"\n", i + len(needle))
+                if j < 0:
+                    return data[i:]
+                rc_s = data[i + len(needle): j].decode("utf-8", "replace").partition(" ")[0]
+                b["rc"] = int(rc_s) if rc_s.lstrip("-").isdigit() else None
+                b["marker"] = True
+                return b""
+            pend = take(pend)
+            while True:
+                chunk = reader.read(5.0)
+                if chunk is None:
+                    continue
+                if not chunk:
+                    if pend and not b.get("marker"):
+                        f.write(pend)
+                    return
+                if b.get("marker"):
+                    continue
+                pend = take(pend + chunk)
+    except OSError:
+        return
+
+
+def _base(cmd: str) -> str:
+    first = (cmd or "").split(" ", 1)[0]
+    return os.path.basename(first).lstrip("-")
+
+
+def stuck_filters(shell_pid: int, before: set, table: dict | None) -> dict | None:
+    """판 181: 이 명령에서 생긴 셸 자식(before 에 없던 것, 부모를 따라 셸에 닿는 것)이 파이프 거르개뿐이면 {pid: 정보}, 아니면 None.
+    사이에 낀 셸(서브셸)은 건너뛴다. stdin 이 파이프가 아니라고 확인된 거르개(tail -f 파일 등)가 있으면 None."""
+    if not table:
+        return None
+
+    def under_shell(pid: int) -> bool:
+        seen = set()
+        while pid in table and pid not in seen:
+            seen.add(pid)
+            pp = table[pid]["ppid"]
+            if pp == shell_pid:
+                return True
+            pid = pp
+        return False
+    live = {p: v for p, v in table.items() if p != shell_pid and p not in before and under_shell(p)}
+    filt = {p: v for p, v in live.items() if _base(v["cmd"]) in FILTERS}
+    rest = [v for p, v in live.items() if p not in filt]
+    if not filt or any(_base(v["cmd"]) not in SHELLS for v in rest):
+        return None
+    if any(v.get("stdin_pipe") is False for v in filt.values()):
+        return None
+    return filt
+
 
 def spawn(argv: list[str], cwd: Path, env: dict | None = None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
           stderr=subprocess.STDOUT) -> subprocess.Popen:
@@ -155,9 +268,18 @@ class Shell:
         self.proc: subprocess.Popen | None = None
         self.reader: osdep.PipeReader | None = None
         self.restarts = 0
+        self.handoffs = 0                  # 판 182 ②: 시간 초과로 백그라운드 작업에 넘긴 수
+        self.handed_off: dict | None = None   # 마지막 run 에서 넘긴 작업 {id, log, timeout_s}(도구가 머리 줄로 옮긴다)
         self.bg: dict[str, dict] = {}
         self.bg_n = 0
         self.closed = False
+        # 판 177: 무인 차례는 모델이 `nohup … &` 처럼 일부러 띄워 둔 셸 자식을 셸을 끝낼 때 같이 죽이지 않는다.
+        # 셸은 새 프로세스 묶음이라 그 자식도 같은 묶음에 든다 — 묶음째 끝내면(옛 길) 서버도 죽었다(kv-store-grpc).
+        # 명령이 끝날 때마다 묶음에 남은 셸 아닌 프로세스를 적어 두고(detached), 셸을 끝낼 때는 그것만 빼고 끝낸다.
+        self.pipe_hangs: list[dict] = []   # 판 181: 마지막 run 에서 끝낸 파이프 묶임(도구가 사건으로 옮긴다)
+        self.keep_detached = False
+        self.detached: dict[int, str] = {}
+        self.left_running: list[dict] = []
         _LIVE.add(self)
 
     # ── 오래 사는 셸 ──
@@ -176,9 +298,28 @@ class Shell:
     def _alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
+    def _end_shell(self) -> None:
+        """셸 묶음을 끝낸다. keep_detached 면 적어 둔 detached 는 빼고(셸 · 지금 명령에서 생긴 것만), 아니면 묶음째."""
+        if self.proc is None:
+            return
+        if self.keep_detached and not osdep.IS_WIN:
+            members = osdep.group_members(self.proc.pid)
+            if members:
+                keep = {pid: cmd for pid, cmd in members.items() if pid in self.detached and pid != self.proc.pid}
+                osdep.kill_pids([pid for pid in members if pid not in keep])
+                self.left_running = [{"pid": pid, "command": cmd} for pid, cmd in sorted(keep.items())]
+                return
+        _killpg(self.proc)
+
+    def _note_detached(self) -> None:
+        """명령이 끝난 뒤(셸이 쉬는 때) 묶음에 남은 셸 아닌 프로세스 = 모델이 띄워 둔 백그라운드 자식."""
+        if not self.keep_detached or self.proc is None or osdep.IS_WIN:
+            return
+        self.detached = {pid: cmd for pid, cmd in osdep.group_members(self.proc.pid).items() if pid != self.proc.pid}
+
     def _restart(self) -> None:
         if self.proc is not None:
-            _killpg(self.proc)
+            self._end_shell()
             try:
                 self.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -203,6 +344,8 @@ class Shell:
 
     def run(self, command: str, timeout_s: float) -> tuple[int | None, str, str]:
         """(종료 코드 | None(시간 초과·셸 끝남), 출력, 알림)"""
+        self.pipe_hangs = []
+        self.handed_off = None
         if self.closed:   # 닫은 뒤의 run: 새 bash 를 띄우지 않는다(닫힌 상태 파일에서 터지고 bash 가 남던 것, 판 87)
             return None, "", "셸이 이미 닫혔다(세션을 끝내는 중) — 실행하지 않았다"
         if (err := self.syntax_error(command)):
@@ -211,6 +354,11 @@ class Shell:
             if self.proc is not None:
                 self._restart()
             self._start()
+        hang_s = pipe_hang_s() if not osdep.IS_WIN else 0.0   # 판 181: 명령을 보내기 전의 묶음(이전 명령이 남긴 자식)을 떠 둔다
+        before = None
+        if hang_s:
+            t0 = osdep.proc_table(self.proc.pid)
+            before = set(t0) if t0 is not None else None
         self.n += 1
         mark = f"__STEWART_{self.token}_{self.n}__"
         pwd = '"$(pwd -W 2>/dev/null || pwd)"' if self.spec.kind == "msys" else '"$PWD"'   # msys: C:/… 꼴로
@@ -228,12 +376,34 @@ class Shell:
         dropped = 0
         deadline = time.monotonic() + timeout_s
         needle = f"\n{mark} ".encode()
+        last_out = next_check = time.monotonic()
+        suspect: dict | None = None   # {"pids", "cpu", "at"}
+        self.pipe_hangs = hangs = []
         while True:
+            now = time.monotonic()
+            if before is not None and now - last_out >= hang_s and now >= next_check:
+                next_check = now + HANG_EVERY_S
+                hit = stuck_filters(self.proc.pid, before, osdep.proc_table(self.proc.pid))
+                cpu = {p: v.get("cpu") for p, v in (hit or {}).items()}
+                if not hit:
+                    suspect = None
+                elif suspect is None or suspect["cpu"] != cpu:
+                    suspect = {"cpu": cpu, "at": now}
+                elif now - suspect["at"] >= HANG_CONFIRM_S:
+                    osdep.kill_pids(list(hit))
+                    hangs.append({"cmds": sorted({_base(v["cmd"]) for v in hit.values()}), "silent_s": round(now - last_out)})
+                    suspect = None
             left = deadline - time.monotonic()
             if left <= 0:
+                full = ""
+                if handoff_on():   # 판 182 ②: 죽이지 않고 백그라운드 작업으로 넘긴다
+                    bid = self._handoff(command, bytes(buf), needle, reader, timeout_s)
+                    if bid:
+                        return None, self._text(buf, dropped), HANDOFF_NOTE.format(t=timeout_s, bid=bid)
+                    full = HANDOFF_FULL
                 self._restart()
                 return None, self._text(buf, dropped), (f"시간 초과 {timeout_s:g}초 — 그 명령과 셸을 끝내고 새 셸을 띄움"
-                                                        f"(cd·export 는 직전 상태로, 내보내지 않은 변수·함수는 사라짐)")
+                                                        f"(cd·export 는 직전 상태로, 내보내지 않은 변수·함수는 사라짐)" + full)
             chunk = reader.read(min(left, 0.5))
             if chunk is None:
                 continue
@@ -242,6 +412,8 @@ class Shell:
                 self._restart()
                 return rc, self._text(buf, dropped), f"셸이 끝났다(exit {rc}) — 새 셸을 띄움(cd·export 는 직전 상태로)"
             buf += chunk
+            last_out = time.monotonic()
+            suspect = None
             i = buf.find(needle)
             if i >= 0:
                 j = buf.find(b"\n", i + len(needle))
@@ -257,7 +429,9 @@ class Shell:
                     # WIN-PWD 전제(osdep): busybox-w32 의 $PWD 는 C:/… 꼴. 아니면 위치를 "모름"으로 두어 판정이 묻는 쪽으로 간다
                     self.cwd = pwd if not osdep.IS_WIN or re.match(r"^[A-Za-z]:[/\\]", pwd) else UNKNOWN_CWD
                 out = self._text(buf[:i], dropped)
-                return (int(rc_s) if rc_s.lstrip("-").isdigit() else None), out, ""
+                self._note_detached()
+                note = "; ".join(PIPE_HANG_NOTE.format(silent=h["silent_s"], cmds=" · ".join(h["cmds"])) for h in hangs)
+                return (int(rc_s) if rc_s.lstrip("-").isdigit() else None), out, note
             if len(buf) > OUT_KEEP:                          # 가운데를 버린다(앞 1MB 는 남김)
                 cut = len(buf) - OUT_KEEP
                 del buf[1_000_000: 1_000_000 + cut]
@@ -269,6 +443,34 @@ class Shell:
         if dropped:
             s = s[:1_000_000] + f"\n…(출력이 너무 커 가운데 {dropped} 바이트를 버림)…\n" + s[1_000_000:]
         return s
+
+    def _handoff(self, command: str, buf: bytes, needle: bytes, reader, timeout_s: float) -> str | None:
+        """판 182 ②: 시간 초과한 셸(그 명령 · 자식 묶음)을 백그라운드 작업으로 올린다. 작업 표가 꽉 찼으면 None."""
+        running = [k for k, v in self.bg.items() if v["proc"].poll() is None]
+        if len(running) >= BG_MAX or self.proc is None:
+            return None
+        self.bg_n += 1
+        bid = f"bg{self.bg_n}"
+        d = self.logdir or Path(tempfile.gettempdir())
+        d.mkdir(parents=True, exist_ok=True)
+        log = d / f"shell-{bid}.log"
+        log.write_bytes(b"")
+        b = {"proc": self.proc, "command": command, "log": log, "started": time.time(), "cwd": self.cwd, "killed": False,
+             "handoff": True, "rc": None, "marker": False, "timeout_s": timeout_s,
+             # 무인(keep_detached)이면 앞 명령이 띄워 둔 서버는 닫을 때도 살린다(판 177 과 같이) — 그 밖 묶음 남은 것은 끝낸다
+             "keep": dict(self.detached) if self.keep_detached else {}}
+        self.bg[bid] = b
+        try:
+            self.proc.stdin.close()   # 명령 · 표지는 이미 들어갔다 — 명령이 끝나면 셸이 표지를 찍고 스스로 끝난다
+        except OSError:
+            pass
+        threading.Thread(target=_pump, args=(b, reader, buf, needle), name=f"stewart-{bid}", daemon=True).start()
+        self.proc = None
+        self.reader = None
+        self.detached = {}
+        self.handoffs += 1
+        self.handed_off = {"id": bid, "log": str(log), "timeout_s": timeout_s}
+        return bid
 
     # ── 백그라운드 ──
     def bg_start(self, command: str) -> tuple[str | None, str]:
@@ -295,8 +497,14 @@ class Shell:
         if not b:
             return None
         rc = b["proc"].poll()
-        return {"id": bid, "command": b["command"], "running": rc is None, "exit": rc, "killed": b["killed"],
-                "elapsed_s": round(time.time() - b["started"], 1), "log": str(b["log"])}
+        if b.get("handoff"):   # 판 182 ②: 넘긴 셸은 표지 줄의 종료 코드(셸 자체의 코드가 아니라)
+            running = rc is None and not b.get("marker")
+            ex = b["rc"] if b.get("marker") else rc
+        else:
+            running, ex = rc is None, rc
+        return {"id": bid, "command": b["command"], "running": running, "exit": ex, "killed": b["killed"],
+                "elapsed_s": round(time.time() - b["started"], 1), "log": str(b["log"]),
+                **({"handoff": True} if b.get("handoff") else {})}
 
     def bg_kill(self, bid: str) -> bool:
         b = self.bg.get(bid)
@@ -318,14 +526,27 @@ class Shell:
         self.closed = True
         out = []
         for bid in list(self.bg):
-            was_running = self.bg[bid]["proc"].poll() is None
-            if was_running:
+            b = self.bg[bid]
+            was_running = b["proc"].poll() is None
+            if b.get("handoff") and not osdep.IS_WIN:   # 판 182 ②: 넘긴 셸 묶음째(셸이 먼저 끝나 자식만 남은 꼴 포함)
+                members = osdep.group_members(b["proc"].pid) or {}
+                left = [pid for pid in members if pid not in b["keep"]]
+                was_running = was_running or bool(left)
+                osdep.kill_pids(left)
+                self.left_running += [{"pid": pid, "command": cmd} for pid, cmd in sorted(members.items()) if pid in b["keep"]]
+                if b["proc"].poll() is None:
+                    try:
+                        b["proc"].wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                b["killed"] = b["killed"] or was_running
+            elif was_running:
                 self.bg_kill(bid)
             st = self.bg_status(bid)
             st["cleaned_up"] = was_running
             out.append(st)
         if self.proc is not None:
-            _killpg(self.proc)
+            self._end_shell()
             try:
                 self.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:

@@ -59,15 +59,19 @@ def _clip(s: str, n: int) -> str:
     return s if len(s) <= n else s[:n] + NOTE.format(n=len(s))
 
 
-def clip_block(messages: list[dict], start: int, end: int, clip: int = CLIP) -> dict:
-    """messages[start:end] 를 제자리에서 줄인다. {"clipped": 줄인 메시지 수, "chars_before", "chars_after"}."""
+def clip_block(messages: list[dict], start: int, end: int, clip: int = CLIP, alt=None) -> dict:
+    """messages[start:end] 를 제자리에서 줄인다. {"clipped": 줄인 메시지 수, "chars_before", "chars_after"}.
+    판 172: alt(도구 결과 글) -> 갈음 글 | None — 접기 모델이 미리 만든 요약이 있으면 그것(longrun.Side), 없으면 자르기."""
     n = before = after = 0
+    used_alt = 0
     for m in messages[start:end]:
         role = m.get("role")
         changed = False
         if role == "tool" and isinstance(m.get("content"), str) and len(m["content"]) > clip:
             before += len(m["content"])
-            m["content"] = _clip(m["content"], clip)
+            a = alt(m["content"]) if alt is not None else None
+            m["content"] = a if (a and len(a) < len(m["content"])) else _clip(m["content"], clip)
+            used_alt += bool(a and m["content"] == a)
             after += len(m["content"])
             changed = True
         elif role == "assistant":
@@ -96,7 +100,7 @@ def clip_block(messages: list[dict], start: int, end: int, clip: int = CLIP) -> 
                     fn["arguments"] = new
                     changed = True
         n += changed
-    return {"clipped": n, "chars_before": before, "chars_after": after}
+    return {"clipped": n, "chars_before": before, "chars_after": after, **({"side_summaries": used_alt} if used_alt else {})}
 
 
 FOLD_KEEP_TOOLS = {"plan_add", "plan_show", "plan_drop", "todo_write", "todo_read"}   # 계획·할 일 상태는 원문 유지
@@ -188,11 +192,12 @@ def settings(profile, default_ratio: float, default_keep: int, env=None) -> dict
 class Compactor:
     def __init__(self, max_context: int, ratio: float = 0.7, keep_recent: int = 8, clip: int = CLIP,
                  start: int = 2, re_arm: float = 0.1, keep_share: float = 0.25, fold: bool = False, plan_count=None,
-                 reserve: int = 0, tail_tokens: bool = False):
+                 reserve: int = 0, tail_tokens: bool = False, alt=None):
         """fold=True(정리 실행): 도구 결과를 한 줄 머리로 접고, keep_recent 를 메시지 수가 아니라 최근 단계 수
         (assistant 메시지 수)로 센다. plan_count() 는 접을 때 계획 건수를 머리에 적는다.
         reserve: 단계당 응답 상한(max_tokens). 판단은 창 = max_context − reserve 로 한다."""
         self.fold = fold
+        self.alt = alt             # 판 172: 도구 결과 갈음 글(접기 모델 요약, longrun.Side.alt)
         self.plan_count = plan_count
         self.reserve = max(0, min(int(reserve or 0), max_context // 2))
         self.max_context = max_context - self.reserve      # 판단에 쓰는 창(프롬프트가 쓸 수 있는 몫)
@@ -244,7 +249,7 @@ class Compactor:
         if self.fold:
             r = fold_block(messages, self.upto, end, self.plan_count() if self.plan_count else None, self.clip)
         else:
-            r = clip_block(messages, self.upto, end, self.clip)
+            r = clip_block(messages, self.upto, end, self.clip, alt=self.alt)
         rec = {"step": step, "forced": force, **({"keep": k} if keep is not None else {}), "from": self.upto, "to": end, "before_tokens": last_prompt_tokens,
                "after_tokens": None, **r}
         self.upto = end

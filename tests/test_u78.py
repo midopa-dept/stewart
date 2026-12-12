@@ -34,7 +34,7 @@ class TChat(unittest.TestCase):
         seq = [resp(calls=[("list_dir", {"path": "."})]), resp("끝")]
         with mock.patch.object(C, "chat", side_effect=lambda b, m, tools=None, *a, **k: (sent.append([d["function"]["name"] for d in tools or []]), seq.pop(0))[1]):
             s.turn("목록")
-        self.assertNotIn("list_dir", sent[0])
+        self.assertIn("list_dir", sent[0])                                        # 판 169: 꺼진 도구도 목록에는 남는다(접두 캐시)
         self.assertIn("꺼져 있다", json.dumps(s.messages, ensure_ascii=False))       # 불러도 실행 안 함
         self.assertTrue(s.set_tool("list_dir", True))
         self.assertIn("list_dir", s.tool_names)

@@ -45,9 +45,9 @@ DEFINITION = {"type": "function", "function": {
 TIER_KEYS = ("backend", "profile", "budget", "max", "use", "default_for", "slim", "slim_keep", "slim_system",
              "manual", "max_usd_day", "max_usd_chat", "max_tokens_day", "tools", "tools_deny", "prompt",
              "think", "think_max_tokens", "think_max_tokens_first", "reasoning_effort", "reasoning_effort_at", "think_sampling", "thinking_token_budget", "reasoning_passback",
-             "think_repeat_cut")
+             "think_repeat_cut", "think_repeat_retry", "think_repeat_penalty")
 THINK_KEYS = ("think", "think_max_tokens", "think_max_tokens_first", "reasoning_effort", "reasoning_effort_at", "think_sampling",
-              "thinking_token_budget", "reasoning_passback", "think_repeat_cut")
+              "thinking_token_budget", "reasoning_passback", "think_repeat_cut", "think_repeat_retry", "think_repeat_penalty")
 
 
 # 판 132: 등급의 기본 생각 깊이(reasoning_effort). 표·환경에 값이 없을 때만, 그 등급 백엔드의 대화 틀이 그 낱말을 받을 때만

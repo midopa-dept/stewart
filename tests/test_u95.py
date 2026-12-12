@@ -53,7 +53,8 @@ class TTalk(unittest.TestCase):
         from stewart import ctxcost as CC
         r = CC.measure("talk", hub=True, clean=True)
         self.assertLess(r["total"], 8000)
-        self.assertNotIn("session_spawn", [t for t, _ in r["top_tools"]])   # 허브 세션 도구는 칩(기본 끔)
+        # 판 169: 허브 세션 도구는 칩(기본 끔)이지만 목록에는 남는다(칩을 바꿔도 접두가 그대로) — 7.2k 안팎, 상한 8000 은 그대로
+        self.assertIn("session_spawn", [t for t, _ in r["top_tools"]])
 
     def test_modes(self):
         self.assertEqual(M.decide("edits", "run_code"), "run")

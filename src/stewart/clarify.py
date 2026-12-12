@@ -1,5 +1,6 @@
 """되묻기: ask_user 도구.
 
+- 판 170: 사람 없는 차례(run · chat --once)에는 이 도구를 열지 않는다(unattended.py). 아래 run 줄은 STEWART_UNATTENDED=0 일 때다.
 - run: 부르면 실행을 바로 끝낸다. stop_reason "asked", 최종 출력 = 질문 글 그대로(파일은 그 시점 그대로).
   v2 의 "되물었다" 판정은 최종 보고 글이 구체적 질문인지 + 파일을 하나도 바꾸지 않았는지다(종료 사유 이름은 보지 않는다).
 - chat: 질문을 보여 주고 그 차례를 끝낸다(reason "asked"). 다음 사람 입력이 답이다.

@@ -133,6 +133,6 @@ def user_note(info: dict) -> str:
 
 def strip_user_note(text: str) -> str:
     """user_note 를 붙인 사람 입력에서 그 머리를 뗀 글(기록·시험용)."""
-    if text.startswith("[엔진이 붙인 환경 정보"):
+    if text.startswith(("[엔진이 붙인 환경 정보", "[environment info added by the engine")):   # 판 172: 영어판 머리도
         return text.split("\n\n", 1)[1] if "\n\n" in text else ""
     return text

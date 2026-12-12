@@ -202,5 +202,74 @@ class TTierCells(unittest.TestCase):
         self.assertLess(n, 20)                                                     # 좁힌 도구 + 허브 도구
 
 
+class TPartial(unittest.TestCase):
+    """판 168: 회차마다 --out 을 쓴다(final=false), 상한 신호에 그때까지를 남기고 rc 2, --deadline-min 이면 새 회차를 시작하지 않는다."""
+
+    def setUp(self):
+        self.M = tool()
+        self.d = Path(tempfile.mkdtemp())
+        self.out = self.d / "d.json"
+
+    def run_main(self, extra, fake):
+        import contextlib, io
+        argv = ["x", "--lanes", "http://127.0.0.1:9/v1", "--model", "m", "--per-lane", "1", "--only", "dgn-typo",
+                "--cells", "hub-nudge", "--out", str(self.out), "--table", str(self.d / "d.md"), "--work", str(self.d / "w")] + extra
+        err = io.StringIO()
+        with mock.patch("sys.argv", argv), mock.patch.object(self.M.M, "lane_backends", return_value=["b"]), \
+                mock.patch.object(self.M, "safe_one", side_effect=fake), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(err):
+            try:
+                rc = self.M.main()
+            except SystemExit as e:
+                rc = e.code
+        return rc, json.loads(self.out.read_text(encoding="utf-8")), err.getvalue()
+
+    def r(self):
+        return {"ok": True, "delegated": False, "first_step": None, "n_calls": 0, "nudge": 0, "steps": 1, "names": [], "secs": 0.1}
+
+    def test_written_each_round(self):
+        seen = []
+
+        def fake(*a, **k):
+            if self.out.exists():
+                m = json.loads(self.out.read_text(encoding="utf-8"))["meta"]
+                seen.append((m["got"], m["final"]))
+            return self.r()
+        rc, doc, _ = self.run_main(["-n", "3"], fake)
+        self.assertEqual(seen, [(0, False), (1, False), (2, False)])                  # 회차마다 다시 썼다
+        self.assertEqual((rc, doc["meta"]["got"], doc["meta"]["final"], doc["meta"]["stopped"]), (0, 3, True, ""))
+        self.assertFalse(Path(str(self.out) + ".tmp").exists())
+        self.assertIn("dgn-typo", (self.d / "d.md").read_text(encoding="utf-8"))
+
+    def test_signal_keeps_results(self):
+        import signal as SG
+        n = {"k": 0}
+
+        def fake(*a, **k):
+            n["k"] += 1
+            if n["k"] == 3:                                                           # 셋째 회차 중 상한(timeout 의 TERM)
+                os.kill(os.getpid(), SG.SIGTERM)
+                import time as T
+                T.sleep(2)
+            return self.r()
+        before = SG.getsignal(SG.SIGTERM)
+        rc, doc, err = self.run_main(["-n", "5"], fake)
+        self.assertEqual(rc, 2)
+        self.assertEqual((doc["meta"]["got"], doc["meta"]["final"], doc["meta"]["stopped"]), (2, False, "SIGTERM"))
+        self.assertIn("끊김(SIGTERM): 2/5", err)
+        self.assertEqual(SG.getsignal(SG.SIGTERM), before)                            # 처리기를 되돌렸다
+
+    def test_deadline_stops_new_rounds(self):
+        import time as T
+
+        def fake(*a, **k):
+            T.sleep(0.4)
+            return self.r()
+        rc, doc, err = self.run_main(["-n", "4", "--deadline-min", str(0.6 / 60)], fake)
+        m = doc["meta"]
+        self.assertEqual((rc, m["got"], m["deadline_skipped"], m["final"]), (2, 1, 3, True))   # 0.4초 뒤 남은 0.2초 < 평균 0.4초
+        self.assertIn("결과가 모자라다: 1/4", err)
+
+
 if __name__ == "__main__":
     unittest.main()

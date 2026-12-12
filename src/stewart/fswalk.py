@@ -22,6 +22,15 @@ SECRET_GLOBS = (".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "i
                 "*.kdbx", "*.keychain-db")
 # 위에 맞아도 비밀이 아닌 견본 파일(코딩 과제에서 자주 읽는다)
 SECRET_ALLOW = (".env.example", ".env.sample", ".env.template", ".env.dist")
+# 판 180(판 178 S1 단독): 공개 키(id_*.pub)는 비밀이 아니다 — authorized_keys 만들기를 막아 E9r3 git-multibranch 가 9걸음을 잃었다.
+# 개인 키(id_rsa 등)는 그대로 막는다. STEWART_PUBKEY_READ=0 이면 판 179 까지처럼 공개 키도 막는다(기본 켬, 사람 있는 차례 포함).
+ENV_PUBKEY = "STEWART_PUBKEY_READ"
+_PUBKEY = re.compile(r"id_[^/\\]*\.pub", re.I)
+
+
+def pubkey_read_on(env=None) -> bool:
+    v = str((os.environ if env is None else env).get(ENV_PUBKEY, "")).strip().lower()
+    return v not in ("0", "off", "false", "no")
 
 
 def _translate(pat: str) -> str:
@@ -97,6 +106,9 @@ def is_secret(name: str, globs=SECRET_GLOBS, allow=SECRET_ALLOW, win: bool | Non
     a = _name_rx(tuple(allow or ()))
     if a and a.match(name):
         return False
+    if _PUBKEY.fullmatch(name) and pubkey_read_on():   # 판 180: 공개 키는 기본 꼴(id_rsa* 등)로는 막지 않는다(손잡이)
+        extra = _name_rx(tuple(g for g in (globs or ()) if g not in SECRET_GLOBS))   # 사용자가 더한 꼴에 맞으면 그대로 막는다
+        return bool(extra and extra.match(name))
     rx = _name_rx(tuple(globs or ()))
     return bool(rx and rx.match(name))
 

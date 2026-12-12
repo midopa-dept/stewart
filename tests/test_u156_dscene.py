@@ -81,6 +81,16 @@ class TMain(unittest.TestCase):
 
 class THubBytes(unittest.TestCase):
     """⑪: hub 칸 첫 요청의 지시문·도구 정의 = `chat --once --hub-main` 첫 요청(빈 사용자 자리·같은 웹 주소)."""
+    @classmethod
+    def setUpClass(cls):   # 판 170: --once --hub-main 이 허브와 같은 바이트는 무인 실행을 끈 길(STEWART_UNATTENDED=0)에서 본다 — 켠 길은 test_u170_unattended
+        from unittest import mock as _m
+        cls._un = _m.patch.dict(os.environ, {"STEWART_UNATTENDED": "0"})
+        cls._un.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._un.stop()
+
 
     def test_same_system_and_tools(self):
         M = tool()

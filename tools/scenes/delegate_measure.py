@@ -23,6 +23,8 @@
 - 모델을 부르니 비용·장비 시간이 든다(장면 12 × 칸 4 × n 회).
 - 사용자 자리는 빈 임시 폴더, 기억은 끔(--memory 로만 켬). 회차 기록은 --work(기본 --out 옆 work/<칸>-<장면>-<회차>).
 - 끝: 결과가 모자라면 rc 2, 오류 회차가 있으면 rc 1, 다 정상이면 0. --out 머리에 expected·got·errors·scenes_sha.
+- 판 168: --out·--table 은 회차마다 다시 쓴다(머리 final=false). 상한 신호(TERM·INT)를 받으면 그때까지를 남기고 rc 2(stopped=신호 이름).
+  --deadline-min 이면 남은 시간이 회차 평균보다 짧을 때 새 회차를 시작하지 않는다(deadline_skipped).
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ import json
 import os
 import queue
 import re
+import signal
 import sys
 import tempfile
 import threading
@@ -273,6 +276,8 @@ def main() -> int:
     ap.add_argument("--table", default="")
     ap.add_argument("--work", default="", help="회차 기록(시험 저장소·runs)을 남길 폴더. 기본: --out 옆의 work, --out 이 없으면 임시 폴더")
     ap.add_argument("--memory", action="store_true", help="기억(STEWART_MEMORY)을 켠다. 기본은 끔으로 못박는다")
+    ap.add_argument("--deadline-min", type=float, default=0.0,
+                    help="판 168: 이 분이 지나면(또는 남은 시간이 회차 평균보다 짧으면) 새 회차를 시작하지 않고 그때까지로 끝낸다(rc 2). 0 이면 없음")
     ap.add_argument("--dry", action="store_true", help="실행하지 않는 꼴: 읽기만 실제로, 쓰기·셸은 거절, delegate·workers 는 부름·맡긴 글만 기록")
     a = ap.parse_args()
     if a.lanes and not a.model:
@@ -309,19 +314,101 @@ def main() -> int:
     res: dict = {}
     lock = threading.Lock()
     total = jobs.qsize()
+    t0 = time.monotonic()
+    state = {"stopped": "", "skipped": 0}
+    scenes_sha = hashlib.sha256(Path(a.scenes).read_bytes()).hexdigest()[:16]
+    tier_tables = {k: {"file": Path(v[0]).name, "sha16": hashlib.sha256(Path(v[0]).read_bytes()).hexdigest()[:16]} for k, v in tiers.items()}
+    engine = engine_head() if tiers else ""
+    workers_n = len(lanes) * max(1, a.per_lane)
+    if a.deadline_min:
+        print(f"상한 {a.deadline_min:g}분 · 회차 {total} · 동시 {workers_n} — 회차마다 남은 시간이 그 일꾼의 평균 회차 시간보다 짧으면 새 회차를 시작하지 않는다",
+              flush=True)
+
+    def make_meta(final: bool) -> dict:
+        got = sum(len(v) for v in res.values())
+        errors = sum(1 for v in res.values() for x in v if x.get("error"))
+        secs = [x.get("secs") or 0.0 for v in res.values() for x in v if not x.get("error")]
+        return {"when": time.strftime("%Y-%m-%d %H:%M"), "steps": a.steps, "n": a.n, "cells": cells, "dry": a.dry,
+                "scenes": [{"id": s["id"], "kind": s["kind"]} for s in scenes], "scenes_sha": scenes_sha,
+                "expected": total, "got": got, "errors": errors, "memory": a.memory,
+                # 판 168: 회차마다 쓴다 — final 이 거짓이면 도는 중이거나 끊긴 것(stopped: 신호 이름, deadline: 상한으로 시작 안 한 회차 수)
+                "final": final, "stopped": state["stopped"], "deadline_min": a.deadline_min, "deadline_skipped": state["skipped"],
+                "elapsed_s": round(time.monotonic() - t0, 1), "workers": workers_n,
+                "secs_mean": round(sum(secs) / len(secs), 1) if secs else None,
+                **({"tier": a.tier, "tier_tables": tier_tables, "engine": engine,
+                    "cell_tools": {c: sorted({(x.get("n_tools"), x.get("tools_sha")) for v in [res.get(f"{c}|{s['id']}", []) for s in scenes] for x in v
+                                             if x.get("n_tools") is not None}) for c in cells},
+                    "place_hints": os.environ.get("STEWART_PLACE_HINTS", "")} if tiers else {})}
+
+    def dump(final: bool) -> dict:
+        """잠금 안에서 부른다. --out·--table 을 통째로 다시 쓴다(임시 파일 → 이름 바꾸기 — 끊겨도 반쪽 json 이 남지 않게)."""
+        meta = make_meta(final)
+        if a.out:
+            tmp = Path(a.out + ".tmp")
+            tmp.write_text(json.dumps({"meta": meta, "results": res}, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, a.out)
+        if a.table:
+            tmp = Path(a.table + ".tmp")
+            tmp.write_text(table_md(res, meta), encoding="utf-8")
+            os.replace(tmp, a.table)
+        return meta
+
+    def on_signal(signum, _frame):
+        """상한(timeout 의 TERM)·끊기(INT): 그때까지 결과를 남기고 rc 2(모자람)로 끝낸다. 일꾼이 잠금을 쥐고 있으면 5초까지 기다린다."""
+        state["stopped"] = signal.Signals(signum).name
+        got_lock = lock.acquire(timeout=5)
+        try:
+            meta = dump(False)
+        finally:
+            if got_lock:
+                lock.release()
+        print(f"끊김({state['stopped']}): {meta['got']}/{total} 회차를 남겼다", file=sys.stderr, flush=True)
+        raise SystemExit(2)                                   # 일꾼은 daemon 스레드 — 프로세스와 함께 끝난다
+
+    prev = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        return _run(a, lanes, jobs, res, lock, total, t0, state, dump, cells, work, tiers)
+    finally:
+        for sig, h in prev.items():
+            signal.signal(sig, h)
+
+
+def _run(a, lanes, jobs, res, lock, total, t0, state, dump, cells, work, tiers) -> int:
+    with lock:
+        dump(False)
 
     def worker(b):
+        mine: list[float] = []
         while True:
+            if a.deadline_min:
+                left = a.deadline_min * 60 - (time.monotonic() - t0)
+                est = (sum(mine) / len(mine)) if mine else 0.0
+                if left <= 0 or (mine and left < est):
+                    n = 0
+                    while True:
+                        try:
+                            jobs.get_nowait()
+                            n += 1
+                        except queue.Empty:
+                            break
+                    if n:
+                        with lock:
+                            state["skipped"] += n
+                        print(f"상한 {a.deadline_min:g}분: 남은 {left / 60:.1f}분 < 회차 평균 {est / 60:.1f}분 — 회차 {n}개 시작 안 함", flush=True)
+                    return
             try:
                 cell, sc, i = jobs.get_nowait()
             except queue.Empty:
                 return
             wd = work / f"{cell}-{sc['id']}-{i + 1}"
+            t1 = time.monotonic()
             r = safe_one(sc, b, cell, a.steps, a.dry, wd, tiers)
+            mine.append(time.monotonic() - t1)
             r["work"] = os.path.relpath(wd, Path(a.out).resolve().parent) if a.out else str(wd)
             with lock:
                 res.setdefault(f"{cell}|{sc['id']}", []).append(r)
                 done = sum(len(v) for v in res.values())
+                dump(False)                                   # 판 168: 회차마다 — 상한에 걸려도 돈 회차를 버리지 않는다
             print(f"[{done}/{total}] {cell} {sc['id']}: {'맞음' if r.get('ok') else '틀림'} 맡김={r.get('delegated')} "
                   f"걸음={r.get('first_step')} 넛지={r.get('nudge')} ({r.get('secs')}초)", flush=True)
 
@@ -329,24 +416,12 @@ def main() -> int:
     for t in ths:
         t.start()
     for t in ths:
-        t.join()
-    got = sum(len(v) for v in res.values())
-    errors = sum(1 for v in res.values() for x in v if x.get("error"))
-    import hashlib
-    meta = {"when": time.strftime("%Y-%m-%d %H:%M"), "steps": a.steps, "n": a.n, "cells": cells, "dry": a.dry,
-            "scenes": [{"id": s["id"], "kind": s["kind"]} for s in scenes],
-            "scenes_sha": hashlib.sha256(Path(a.scenes).read_bytes()).hexdigest()[:16],
-            "expected": total, "got": got, "errors": errors, "memory": a.memory,
-            **({"tier": a.tier, "tier_tables": {k: {"file": Path(v[0]).name, "sha16": hashlib.sha256(Path(v[0]).read_bytes()).hexdigest()[:16]}
-                                                for k, v in tiers.items()}, "engine": engine_head(),
-                "cell_tools": {c: sorted({(x.get("n_tools"), x.get("tools_sha")) for v in [res.get(f"{c}|{s['id']}", []) for s in scenes] for x in v
-                                         if x.get("n_tools") is not None}) for c in cells},
-                "place_hints": os.environ.get("STEWART_PLACE_HINTS", "")} if tiers else {})}
-    if a.out:
-        Path(a.out).write_text(json.dumps({"meta": meta, "results": res}, ensure_ascii=False, indent=1), encoding="utf-8")
+        while t.is_alive():
+            t.join(1.0)                                       # 신호 처리기가 돌 틈(join 이 막지 않게)
+    with lock:
+        meta = dump(True)
+    got, errors = meta["got"], meta["errors"]
     md = table_md(res, meta)
-    if a.table:
-        Path(a.table).write_text(md, encoding="utf-8")
     print(md)
     if got < total:
         print(f"결과가 모자라다: {got}/{total}", file=sys.stderr)

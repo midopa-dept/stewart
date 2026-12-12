@@ -29,12 +29,18 @@ CONTINUE_NOTE = ("[엔진] 답이 생성 상한(max_tokens {mt})에 닿아 중�
 
 
 def limit_of(profile, backend) -> str:
-    v = getattr(profile, "max_tokens", None) or (backend.params or {}).get("max_tokens")
-    return str(v) if v else "서버 기본값"
+    from .backend import max_tokens_info
+    return str(max_tokens_info(profile, backend)[0])   # 판 169: 표·프로필에 없으면 엔진 기본 상한
 
 
-def cut_note(profile, backend, name: str, raw_args: str) -> str:
-    return CUT_NOTE.format(mt=limit_of(profile, backend), name=name, n=len(raw_args or ""))
+CUT_NOTE_EN = ("[engine] The response hit the output limit (max_tokens {mt}) and the arguments of this tool call ({name}) were cut "
+               "at {n} chars. It was not run. Do not write this much at once: write a long file in parts — the first part with write_file, "
+               "then the rest with write_file(append=true) in several calls — or split it into several small files. Do not put long code "
+               "into a run_shell command (python3 -c, heredoc); write a file and run it.")
+
+
+def cut_note(profile, backend, name: str, raw_args: str, lang: str = "ko") -> str:
+    return (CUT_NOTE_EN if lang == "en" else CUT_NOTE).format(mt=limit_of(profile, backend), name=name, n=len(raw_args or ""))
 
 
 def garbled(text: str | None) -> bool:
@@ -48,3 +54,70 @@ def garbled(text: str | None) -> bool:
         return False
     n = text.count("\ufffd")
     return (n >= GARBLED_MIN and n >= GARBLED_RATIO * len(text)) or (len(text) >= GARBLED_RUN and _RUN_RE.search(text) is not None)
+
+
+# 판 171: 잘린 write_file 살리기 — 받은 데까지의 완성된 줄을 쓰고 이어 붙이게 한다(STEWART_CUT_SALVAGE=0 이면 끔)
+_PATH_RE = re.compile(r'"path"\s*:\s*"((?:[^"\\]|\\.)*)"')
+_APPEND_RE = re.compile(r'"append"\s*:\s*(true|false|"true"|"false")')
+_CONTENT_RE = re.compile(r'"content"\s*:\s*"')
+
+
+def salvage_on() -> bool:
+    import os
+    return os.environ.get("STEWART_CUT_SALVAGE", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _json_prefix(s: str) -> str | None:
+    """끝나지 않은 JSON 글 본문(여는 따옴표 뒤)을 풀어 읽는다. 닫는 따옴표가 있으면 거기까지."""
+    import json
+    i, n = 0, len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == '"':
+            s = s[:i]
+            break
+        i += 1
+    s = re.sub(r"\\u[0-9a-fA-F]{0,3}$", "", s)
+    if (len(s) - len(s.rstrip("\\"))) % 2 == 1:   # 끝에 홀로 남은 역빗금(끊긴 escape)
+        s = s[:-1]
+    try:
+        return json.loads('"' + s + '"')
+    except ValueError:
+        return None
+
+
+def salvage(name: str, raw: str) -> dict | None:
+    """잘린 write_file 인자에서 path · 받은 content 의 완성된 줄 · append 를 꺼낸다. 못 꺼내면 None.
+    돌려주는 것: {"args": {path, content, append}, "meta": {lines, chars, dropped, last, raw_chars}}."""
+    if name != "write_file" or not raw:
+        return None
+    mp, mc = _PATH_RE.search(raw), _CONTENT_RE.search(raw)
+    if not mp or not mc:
+        return None
+    import json
+    try:
+        path = json.loads('"' + mp.group(1) + '"')
+    except ValueError:
+        return None
+    body = _json_prefix(raw[mc.end():])
+    if not body or "\n" not in body:
+        return None
+    k = body.rfind("\n") + 1
+    kept, dropped = body[:k], len(body) - k
+    ma = _APPEND_RE.search(raw)
+    append = bool(ma) and ma.group(1).strip('"') == "true"
+    lines = kept.splitlines()
+    last = (lines[-1] if lines else "")[-120:]
+    return {"args": {"path": path, "content": kept, "append": append},
+            "meta": {"path": path, "lines": len(lines), "chars": len(kept), "dropped": dropped, "last": last,
+                     "append": append, "raw_chars": len(raw)}}
+
+
+def salvage_note(profile, backend, meta: dict, lang: str = "ko") -> str:
+    from . import autonomy as AU
+    return AU.note(lang, "salvage", mt=limit_of(profile, backend), lines=meta["lines"], chars=meta["chars"], path=meta["path"],
+                   how="이어 붙였다" if meta["append"] else "썼다", how_en="appended to" if meta["append"] else "written to",
+                   dropped=meta["dropped"], last=meta["last"].replace("`", "'"))

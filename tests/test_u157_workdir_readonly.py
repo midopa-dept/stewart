@@ -83,8 +83,14 @@ class TWorkdirReadonly(unittest.TestCase):
         self.run_once("-p", "chat")
 
     def test_chat_once_writable(self):
+        self.env["STEWART_UNATTENDED_LEAN"] = "0"   # 판 170.2 꼴(프로필 지시문 · 도구 그대로)
         self.run_once("-p", "chat")
         self.assertTrue(self.called and {"read_file", "doc_search", "todo_write"} <= set(self.called[0]), self.called)
+
+    def test_chat_once_lean_writable(self):   # 판 171: 가벼운 무인 꼴은 핵심 도구만(doc_search · web_fetch 없음) — 쓰기 0 은 같다
+        self.env["STEWART_AUTO_GATE"] = "0"
+        self.run_once("-p", "chat")
+        self.assertEqual(self.called[0], ["glob", "list_dir", "read_file", "search", "todo_write"])
 
 
 if __name__ == "__main__":

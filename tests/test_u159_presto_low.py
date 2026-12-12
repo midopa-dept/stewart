@@ -217,6 +217,8 @@ class TRepeatCut(unittest.TestCase):
         srv = Server()
         self.addCleanup(srv.close)
         env = make_user_shape(root, srv.url)
+        env.update({"STEWART_KEEP_THOUGHT": "0", "STEWART_AUTO_GATE": "0",
+                    "STEWART_THINKOFF_PREFILL": "0"})   # 판 171: 이 묶음은 판 169 길(생각 끄고 다시)을 본다 — 새 길은 test_u171_long_run · 판 180 은 test_u180_thinkoff
         env.update(extra_env)
         wd = root / "w"
         wd.mkdir()
@@ -227,7 +229,7 @@ class TRepeatCut(unittest.TestCase):
         return srv.requests, evs, r
 
     def test_cut_then_retry_without_thinking(self):
-        reqs, evs, r = self.run_worker({"STEWART_THINK_REPEAT_CUT": "3"})
+        reqs, evs, r = self.run_worker({"STEWART_THINK_REPEAT_CUT": "3", "STEWART_THINK_REPEAT_RETRY": "0"})   # 판 169 전 길(바로 생각 끔)
         self.assertEqual(len(reqs), 2, [q.get("chat_template_kwargs") for q in reqs])
         self.assertTrue(reqs[0]["stream"])                                                     # 끊개를 켜면 스트리밍으로 받아 도중에 끊는다
         self.assertNotEqual((reqs[0].get("chat_template_kwargs") or {}).get("enable_thinking"), False)
@@ -244,8 +246,25 @@ class TRepeatCut(unittest.TestCase):
         self.assertEqual((comp[0]["trigger"], comp[0]["action"], comp[0]["detail"]["count"]), ("same_paragraph", "retry", 3))
         self.assertEqual(json.loads(r.stdout.strip().splitlines()[-1])["stop_reason"], "completed")
 
+    def test_staged_default(self):   # 판 169: 기본 2단계 — 생각 켠 채 한 번 더(샘플링만 바꿈), 또 끊기면 생각 끔
+        for worker in (True, False):
+            with self.subTest(worker=worker):
+                reqs, evs, r = self.run_worker({"STEWART_THINK_REPEAT_CUT": "3"}, worker=worker)
+                self.assertEqual(len(reqs), 3, [q.get("chat_template_kwargs") for q in reqs])
+                self.assertTrue(reqs[1]["stream"])
+                self.assertNotEqual((reqs[1].get("chat_template_kwargs") or {}).get("enable_thinking"), False)   # 둘째도 생각 켬
+                self.assertEqual(reqs[1]["messages"], reqs[0]["messages"])                                        # 알림 없이 같은 맥락
+                self.assertGreater(reqs[1]["presence_penalty"], reqs[0].get("presence_penalty", 0))
+                self.assertIn("seed", reqs[1])
+                self.assertIs(reqs[2]["chat_template_kwargs"]["enable_thinking"], False)
+                self.assertEqual(reqs[2]["messages"][-1], {"role": "user", "content": REPEAT_THINK_NOTE})
+                cut = [e for e in evs if e.get("kind") == "think_repeat_cut"]
+                self.assertEqual([(e["stage"], e["next"]) for e in cut], [(1, "think_again"), (2, "think_off")])
+                done = [e for e in evs if e.get("kind") == "think_repeat_done"]
+                self.assertEqual([(d["cuts"], d["ended"]) for d in done], [(2, "think_off")])
+
     def test_main_stream_path(self):   # 허브 메인과 같은 길(ChatSession 스트리밍): 화면에 보이면서 세고, 끊으면 생각 끔으로 다시
-        reqs, evs, r = self.run_worker({"STEWART_THINK_REPEAT_CUT": "3"}, worker=False)
+        reqs, evs, r = self.run_worker({"STEWART_THINK_REPEAT_CUT": "3", "STEWART_THINK_REPEAT_RETRY": "0"}, worker=False)
         self.assertEqual(len(reqs), 2)
         self.assertTrue(reqs[0]["stream"] and reqs[1]["stream"])
         self.assertIs(reqs[1]["chat_template_kwargs"]["enable_thinking"], False)

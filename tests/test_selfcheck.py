@@ -110,6 +110,16 @@ class TReview(Base):
 
 
 class TAskCheck(Base):
+    @classmethod
+    def setUpClass(cls):   # 판 170: run 의 되묻기 판단 받침(ask_user 가 있을 때)는 무인 실행을 끈 길(STEWART_UNATTENDED=0)에서 본다 — 켠 길은 test_u170_unattended
+        from unittest import mock as _m
+        cls._un = _m.patch.dict(os.environ, {"STEWART_UNATTENDED": "0"})
+        cls._un.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._un.stop()
+
     def setUp(self):
         super().setUp()
         os.environ["STEWART_ASK_CHECK"] = "1"

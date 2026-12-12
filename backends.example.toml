@@ -19,7 +19,7 @@ timeout_s = 600
 
 [backends.local.params]
 temperature = 0.2
-chat_template_kwargs = { enable_thinking = false }
+# 생각 켬/끔은 등급(think)이 정한다 — 여기(백엔드)에 chat_template_kwargs = { enable_thinking = false } 를 박으면 모든 등급에서 꺼진다.
 
 [backends.cloud]
 # 빌린 GPU 의 vLLM. 공개 포트를 열지 않고 사설망(예: Tailscale)이나 SSH 터널로만 닿게 둔다.
@@ -38,7 +38,7 @@ timeout_s = 240                       # 한 요청 상한. 큰 파일 쓰기가 
 
 [backends.cloud.params]
 temperature = 0.2
-chat_template_kwargs = { enable_thinking = false }
+# 생각 켬/끔은 등급(think)이 정한다 — 여기(백엔드)에 chat_template_kwargs = { enable_thinking = false } 를 박으면 모든 등급에서 꺼진다.
 max_tokens = 8192                     # 단계당 생성 상한(늘어지는 생성 막기). finish_reason=length 는 summary length_stops
 
 # Anthropic Messages API(판 69). 키는 파일에 적지 않는다 — api_key_env 에 환경 변수 이름만.
@@ -77,8 +77,10 @@ max_tokens = 8192                     # 단계당 생성 상한(늘어지는 생
 # 동시에 몇을 돌릴지는 그 백엔드의 concurrency(서버의 동시 요청 수)가 정한다. max 로 더 줄일 수 있다.
 # 생각 칸(안 적으면 지금과 같다): think = true|false · think_max_tokens · think_max_tokens_first(차례 첫 걸음) ·
 #   reasoning_effort = "<낱말>"("none" = 보내지 않음) · reasoning_effort_at = "body"|"template" · think_sampling = "<묶음>" 또는 { temperature = … }
-#   think_repeat_cut = 3(생각이 같은 문단을 3번 내면 그 걸음을 끊고 생각 끔으로 다시 — 판 159, 기본 끔)
+#   think_repeat_cut = 3(생각이 같은 · 비슷한 문단을 3번 내면 그 걸음을 끊고 다시 묻는다 — 판 159·169, 기본 끔)
+#   think_repeat_retry = 1(끊은 뒤 생각 켠 채 다시 묻는 수, 0 = 바로 생각 끔) · think_repeat_penalty = 0.3(그때 presence_penalty 에 더할 값)
 # [tiers.presto]
+# think = true                 # 생각 켬(등급이 정한다 — 백엔드 params 에 enable_thinking 을 박지 않는다)
 # # 생각 깊이 기본은 low, 대화 틀 자리(template)다(판 159 — 적지 않아도. effort_values 가 있으면 low 가 있을 때만, 바깥 API 는 싣지 않음).
 # # 되돌리기: reasoning_effort = "none"
 # # backend = "<다른 모델이 있으면 그 백엔드 이름>"
@@ -87,6 +89,7 @@ max_tokens = 8192                     # 단계당 생성 상한(늘어지는 생
 # use = "찾기·읽기·요약(결과는 검산)"
 # default_for = ["read"]
 # [tiers.moderato]
+# think = true                 # 생각 켬
 # budget = 32000               # 잠정값 — 개발 실측(압축 창·대화 몫) 결과로 다시 정한다. 등급을 안 고르면 지금 동작 그대로
 # use = "코딩·대화의 기본"
 # default_for = ["write"]

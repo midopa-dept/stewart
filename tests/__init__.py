@@ -10,6 +10,8 @@ os.environ.setdefault("STEWART_BOARD_QUIET", "0")
 os.environ.setdefault("STEWART_WEB_FETCH", "0")
 os.environ.setdefault("STEWART_DOC_SEARCH", "0")
 os.environ.setdefault("STEWART_SUMMARY", "0")
+# 판 175: run 길(engine.run) 무인 덧기능(끝내기 앞 확인 등)은 응답을 더 받아 옛 시험 대본을 흐트러뜨린다 — 묶음에서 끄고 u175 가 직접 켠다
+os.environ.setdefault("STEWART_RUN_AUTONOMY", "0")
 os.environ.setdefault("STEWART_BUILTIN_SKILLS", "0")   # 내장 스킬(판 70)도 시험 묶음에서 끈다(지시문·도구 목록 그대로) — 스킬 시험은 직접 켠다       # 요약 접기 자동(판 65)은 시험 묶음에서 끈다(가짜 서버 대본이 흐트러지지 않게)    # 실사용 기본 켬인 doc_search(판 64)도 시험 묶음에서 끈다     # 실사용 기본 켬인 웹 읽기(판 61)는 시험 묶음에서 끈다(도구 목록 그대로) — 웹 시험은 직접 켠다   # 현황판 밤 조용(23:00~07:30)은 시험 시각과 상관없게 끈다(test_u39 가 따로 켠다)
 # 시험은 저장소의 예시 백엔드를 쓴다(개발 체크아웃의 로컬 backends.toml·사용자 설정에 기대지 않게)
 os.environ.setdefault("STEWART_BACKENDS", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),

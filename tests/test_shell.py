@@ -1,11 +1,13 @@
 """셸 상태 유지 + 백그라운드."""
 
+import os
 import re
 import shutil
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from stewart import shell as SH, tools as T
 
@@ -40,7 +42,8 @@ class Persistent(unittest.TestCase):
         self.assertIn("after", out)
         self.assertIn("still", self.sh("echo still")[1])
 
-    def test_timeout_restarts_with_state(self):
+    def test_timeout_restarts_with_state(self):   # 옛 시간 초과 길(판 182 ② 끔) — 넘김은 test_u182_handoff
+        self._off()
         self.sh("cd sub; export KEEP=yes; LOST=1")
         t0 = time.monotonic()
         ok, out = self.sh("sleep 30 & sleep 30; echo never", timeout_s=0.5)
@@ -52,7 +55,13 @@ class Persistent(unittest.TestCase):
         self.assertEqual(out.splitlines()[1:], ["yes gone", "sub"])  # export·cd 는 살고, 내보내지 않은 변수는 사라짐
         self.assertEqual(self.env.shell.restarts, 1)
 
-    def test_timeout_kills_children(self):
+    def _off(self):
+        p = mock.patch.dict(os.environ, {"STEWART_SHELL_HANDOFF": "0"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_timeout_kills_children(self):   # 옛 시간 초과 길(판 182 ② 끔)
+        self._off()
         marker = self.tmp / "late"
         self.sh(f"(sleep 1.5; touch {marker}) ; sleep 10", timeout_s=0.3)
         time.sleep(2)

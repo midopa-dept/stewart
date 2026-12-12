@@ -30,6 +30,7 @@ import re
 import queue
 import signal
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -195,6 +196,142 @@ def kill_group(p: subprocess.Popen, hard: bool = True) -> None:
         try:
             p.kill()
         except OSError:
+            pass
+
+
+def group_members(pgid: int) -> dict[int, str]:
+    """판 177: 프로세스 묶음(POSIX 그룹) pgid 에 든 살아 있는 프로세스 {pid: 명령 줄}. Linux 는 /proc(ps 없는 그릇에서도),
+    그 밖 POSIX 는 ps. 못 읽으면 빈 dict(그때 부르는 쪽은 옛 길 — 묶음째 끝냄 — 으로 간다). Windows 는 늘 빈 dict."""
+    if IS_WIN:
+        return {}
+    out: dict[int, str] = {}
+    if os.path.isdir("/proc/self"):
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            try:
+                with open(f"/proc/{d}/stat", "rb") as f:
+                    st = f.read().decode("utf-8", "replace")
+                rest = st[st.rindex(")") + 2:].split()
+                if rest[0] == "Z" or int(rest[2]) != pgid:     # 좀비는 빼고, 3번째 칸(pgrp)이 같은 것만
+                    continue
+                with open(f"/proc/{d}/cmdline", "rb") as f:
+                    cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+                out[int(d)] = cmd[:200]
+            except (OSError, ValueError, IndexError):
+                continue
+        return out
+    if sys.platform == "darwin":   # libproc(ps 는 setuid 라 울타리 안에서 막힐 수 있다)
+        got = _darwin_group(pgid)
+        if got is not None:
+            return got
+    try:
+        r = subprocess.run(["ps", "-A", "-o", "pid=,pgid=,stat=,command="], capture_output=True, encoding="utf-8",
+                           errors="replace", timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    for line in r.stdout.splitlines():
+        f = line.split(None, 3)
+        if len(f) >= 3 and f[1].isdigit() and int(f[1]) == pgid and not f[2].startswith("Z"):
+            out[int(f[0])] = (f[3] if len(f) > 3 else "")[:200]
+    return out
+
+
+def _darwin_group(pgid: int) -> dict[int, str] | None:
+    """macOS: libproc proc_listpgrppids(돌려주는 값 = pid 수) + proc_pidpath(명령 줄 대신 실행 파일 경로). 못 쓰면 None."""
+    try:
+        import ctypes.util
+        lib = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib")
+        buf = (ctypes.c_int * 4096)()
+        n = lib.proc_listpgrppids(int(pgid), buf, ctypes.sizeof(buf))
+        if n < 0:
+            return None
+        out: dict[int, str] = {}
+        pb = ctypes.create_string_buffer(4096)
+        for i in range(min(n, 4096)):
+            pid = buf[i]
+            if pid <= 0:
+                continue
+            k = lib.proc_pidpath(pid, pb, 4096)
+            out[pid] = pb.value.decode("utf-8", "replace")[:200] if k > 0 else ""
+        return out
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def proc_table(pgid: int) -> dict[int, dict] | None:
+    """판 181: 묶음 pgid 의 살아 있는 프로세스 {pid: {"ppid", "cmd", "cpu", "stdin_pipe"}}. 못 읽으면 None(부르는 쪽은 아무것도 안 함).
+    cpu 는 사용자 + 시스템 시간(단위는 플랫폼마다 다르다 — 같은 pid 를 두 번 재어 늘었나만 본다). stdin_pipe 는 fd 0 이 파이프인가
+    (Linux 만, 모르면 None). Linux 는 /proc, macOS 는 libproc. 그 밖 · Windows 는 None."""
+    if IS_WIN:
+        return None
+    if os.path.isdir("/proc/self"):
+        out: dict[int, dict] = {}
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            try:
+                with open(f"/proc/{d}/stat", "rb") as f:
+                    st = f.read().decode("utf-8", "replace")
+                rest = st[st.rindex(")") + 2:].split()   # rest[0] = 상태(3번째 칸), [1] = ppid, [2] = pgrp, [11] · [12] = utime · stime
+                if rest[0] == "Z" or int(rest[2]) != pgid:
+                    continue
+                with open(f"/proc/{d}/cmdline", "rb") as f:
+                    cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+                try:
+                    pipe = os.readlink(f"/proc/{d}/fd/0").startswith("pipe:")
+                except OSError:
+                    pipe = None
+                out[int(d)] = {"ppid": int(rest[1]), "cmd": cmd[:200], "cpu": int(rest[11]) + int(rest[12]), "stdin_pipe": pipe}
+            except (OSError, ValueError, IndexError):
+                continue
+        return out
+    if sys.platform == "darwin":
+        return _darwin_table(pgid)
+    return None
+
+
+def _darwin_table(pgid: int) -> dict[int, dict] | None:
+    """macOS: proc_listpgrppids + proc_pidinfo(PROC_PIDTBSDINFO: pbi_ppid 는 16바이트 자리 · PROC_PIDTASKINFO: 사용자 · 시스템 시간은
+    16 · 24바이트 자리) + proc_pidpath. 못 쓰면 None."""
+    try:
+        import ctypes.util
+        import struct
+        lib = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib")
+        buf = (ctypes.c_int * 4096)()
+        n = lib.proc_listpgrppids(int(pgid), buf, ctypes.sizeof(buf))
+        if n < 0:
+            return None
+        out: dict[int, dict] = {}
+        pb = ctypes.create_string_buffer(4096)
+        bsd = ctypes.create_string_buffer(136)
+        task = ctypes.create_string_buffer(96)
+        for i in range(min(n, 4096)):
+            pid = buf[i]
+            if pid <= 0:
+                continue
+            if lib.proc_pidinfo(pid, 3, ctypes.c_uint64(0), bsd, 136) < 136:   # PROC_PIDTBSDINFO
+                continue
+            status, ppid = struct.unpack_from("<I", bsd.raw, 4)[0], struct.unpack_from("<I", bsd.raw, 16)[0]
+            if status == 5:   # SZOMB
+                continue
+            cpu = None
+            if lib.proc_pidinfo(pid, 4, ctypes.c_uint64(0), task, 96) >= 32:   # PROC_PIDTASKINFO
+                cpu = sum(struct.unpack_from("<QQ", task.raw, 16))
+            k = lib.proc_pidpath(pid, pb, 4096)
+            out[pid] = {"ppid": ppid, "cmd": pb.value.decode("utf-8", "replace")[:200] if k > 0 else "", "cpu": cpu,
+                        "stdin_pipe": None}
+        return out
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def kill_pids(pids, hard: bool = True) -> None:
+    """판 177: 낱 프로세스들을 끝낸다(묶음째가 아니라). 없는 pid 는 건너뛴다."""
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL if hard else signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
             pass
 
 

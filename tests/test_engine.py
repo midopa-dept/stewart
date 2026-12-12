@@ -1,6 +1,7 @@
 """모델 없이 엔진 루프·도구·스키마를 확인하는 최소 시험. uv run python -m unittest -q"""
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -38,7 +39,9 @@ class T1(unittest.TestCase):
         self.assertTrue(T.edit_file(env, "a.txt", "world", "there")[0])
         self.assertIn("there", T.read_file(env, "a.txt")[1])
         self.assertIn("a.txt:2", T.search(env, "there")[1])
-        ok, out = T.run_shell(env, "sleep 5", timeout_s=0.5)
+        with mock.patch.dict(os.environ, {"STEWART_SHELL_HANDOFF": "0"}):   # 옛 시간 초과 길(판 182 ② 끔) — 넘김은 test_u182_handoff
+            ok, out = T.run_shell(env, "sleep 5", timeout_s=0.5)
+        T.close_env(env)
         self.assertFalse(ok)
         self.assertIn("시간 초과", out)
 

@@ -222,8 +222,10 @@ def run_child(ctx: dict, args: dict) -> tuple[bool, str]:
     from . import manager as MG
     verifier = prof.name == MG.VERIFIER
     git_before = MG.git_state(prof.workdir) if verifier else None
+    from .backend import as_worker
     try:
-        s = engine.run(prof, ctx["backend"], task, crec, steps, mode=ctx["exec_mode"], parent=parent)
+        with as_worker():   # 판 169: 슬롯 고정을 켠 백엔드면 작업자·검증자는 id_slot 1(메인 접두 캐시를 덮지 않게)
+            s = engine.run(prof, ctx["backend"], task, crec, steps, mode=ctx["exec_mode"], parent=parent)
     except KeyboardInterrupt:
         ctx["rec"].event("delegate_end", n=n, stop_reason="interrupted")
         ctx["log"].append({"n": n, "worker_kind": args.get("kind"), "stop_reason": "interrupted", "dir": str(crec.dir)})

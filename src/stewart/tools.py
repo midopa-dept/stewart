@@ -35,6 +35,9 @@ class ToolEnv:
     web: dict | None = None              # {"url", "max_per_file", "max_results", "timeout_s"} — 없으면 web_search 꺼짐
     host_gui: bool = False               # 판 117: 이 컴퓨터 화면 조작 명령(hostgui.py) 허용 — 켜져도 사람이 승인한 그 명령 한 번만
     host_gui_once: str | None = None
+    unattended: bool = False             # 판 170: 사람 없는 차례(묻지 않고 끝까지, unattended.py) — 작업자는 부모 것을 함께 쓴다
+    solo: dict | None = None             # 판 170: 무인 실행에서 혼자 한 것(설치 · 밖 쓰기) — 부모 · 작업자가 같은 표
+    rewrite_warned: set = field(default_factory=set)   # 판 182 ③: 한 번 되돌린 기록 다시 쓰기 동사
     search_log: list = field(default_factory=list)   # [{query, for_file, urls, error}] — 기록·나중 web_fetch 허용 목록용
     search_counts: dict = field(default_factory=dict)
     shell: object = None                             # shell.Shell(처음 run_shell 때 만듦, 실행마다 하나)
@@ -752,7 +755,8 @@ def _todo_text(env: ToolEnv) -> str:
         return "(할 일 목록 비어 있음)"
     n = {s: sum(t["status"] == s for t in env.todos) for s in TODO_STATUS}
     head = f"할 일 {len(env.todos)}개: 끝 {n['done']}, 진행 중 {n['in_progress']}, 남음 {n['pending']}"
-    return "\n".join([head] + [f"{i}. {TODO_MARK[t['status']]} {t['content']}" for i, t in enumerate(env.todos, 1)])
+    return "\n".join([head] + [f"{i}. {TODO_MARK[t['status']]} " + ("[req] " if t.get("kind") == "req" else "") + t["content"]
+                                + (f" — evidence: {t['evidence']}" if t.get("evidence") else "") for i, t in enumerate(env.todos, 1)])
 
 
 def todo_write(env: ToolEnv, items: list) -> tuple[bool, str]:
@@ -768,10 +772,18 @@ def todo_write(env: ToolEnv, items: list) -> tuple[bool, str]:
         st = t.get("status", "pending")
         if st not in TODO_STATUS:
             return False, f"{i}번째 항목 status '{st}' — {'/'.join(TODO_STATUS)} 중 하나"
-        extra = set(t) - {"content", "status"}
+        kinds = bool(getattr(env, "todo_kinds", False))   # 판 173: 요구 고리 손잡이가 켜졌을 때만 kind · evidence 칸
+        extra = set(t) - {"content", "status"} - ({"kind", "evidence"} if kinds else set())
         if extra:
             return False, f"{i}번째 항목에 모르는 키 {sorted(extra)}"
-        new.append({"content": str(t["content"]).strip(), "status": st})
+        item = {"content": str(t["content"]).strip(), "status": st}
+        if kinds and t.get("kind") is not None:
+            if t["kind"] not in ("req", "step"):
+                return False, f"{i}번째 항목 kind '{t['kind']}' — req/step 중 하나"
+            item["kind"] = t["kind"]
+        if kinds and str(t.get("evidence") or "").strip():
+            item["evidence"] = str(t["evidence"]).strip()[:300]
+        new.append(item)
     if sum(t["status"] == "in_progress" for t in new) > 1:
         return False, "in_progress 는 한 번에 하나만(지금 하는 일 하나)"
     env.todos = new
@@ -891,6 +903,7 @@ def _shell(env: ToolEnv):
     if env.shell is None:
         from .shell import Shell
         env.shell = Shell(env.workdir, logdir=env.artifacts_dir)
+        env.shell.keep_detached = keep_background(env)   # 판 177: 무인이면 모델이 띄워 둔 백그라운드 자식을 살려 둔다
     return env.shell
 
 
@@ -903,6 +916,17 @@ def run_shell(env: ToolEnv, command: str, timeout_s: float | None = None, backgr
         if not (env.host_gui and env.host_gui_once == command):
             return False, HG.refuse(w)
         env.host_gui_once = None
+    if env.unattended:   # 판 182 ③: 기록 다시 쓰기는 처음 한 번 되돌린다(같은 동사를 다시 보내면 돈다)
+        from . import unattended as UN
+        verb = UN.rewrite_verb(command) if UN.rewrite_on() else None
+        if verb and verb not in env.rewrite_warned:
+            env.rewrite_warned.add(verb)
+            CM.note("history_rewrite", "git_rewrite", "return_to_model", verb=verb)
+            return False, UN.REWRITE_NOTE.format(verb=verb)
+        if verb:
+            CM.note("history_rewrite", "git_rewrite", "allow", verb=verb)
+            if env.solo is not None:
+                env.solo.setdefault("rewrites", []).append(command[:300])
     try:
         sh = _shell(env)
     except ShellNotFound as e:
@@ -915,6 +939,15 @@ def run_shell(env: ToolEnv, command: str, timeout_s: float | None = None, backgr
                       f"실행이 끝나면 남은 작업은 모두 정리된다.")
     t = min(float(timeout_s or env.shell_timeout_s), env.shell_timeout_s * 5)
     rc, out, note = sh.run(command, t)
+    for h in getattr(sh, "pipe_hangs", None) or []:   # 판 181: 파이프 묶임으로 거르개를 끝냈다
+        CM.note("pipe_hang", "silent_pipe", "stop", silent_s=h["silent_s"], filters=len(h["cmds"]), first=h["cmds"][0])
+    ho = getattr(sh, "handed_off", None)
+    if ho:   # 판 182 ②: 시간 초과한 명령을 백그라운드 작업으로 넘겼다 — 첫 줄은 끝나지 않았음이 먼저(메인 16:3x)
+        bid = ho["id"]
+        CM.note("shell_handoff", "timeout", "return_to_model", timeout_s=round(ho["timeout_s"]), out_bytes=len(out.encode()))
+        head = (f"[아직 끝나지 않음 — {bid} 에서 계속 돈다] 출력: {ho['log']} · 끝났는지: shell_output(id='{bid}') 의 "
+                f"\"도는 중/끝남 exit N\" · 끝내기: shell_kill(id='{bid}')\n({note})\n그때까지의 출력:")
+        return True, _clip_ht(env, f"{head}\n{out}")
     head = f"[exit {rc}]" if rc is not None else "[시간 초과]" if "시간 초과" in note else "[셸 끝남]"
     if note:
         head += f" ({note})"
@@ -954,8 +987,22 @@ def close_env(env: ToolEnv) -> dict | None:
     if env.shell is None:
         return None
     jobs = env.shell.close()
-    return {"restarts": env.shell.restarts, "background": jobs,
-            "cleaned_up": [j["id"] for j in jobs if j.get("cleaned_up")]}
+    out = {"restarts": env.shell.restarts, "background": jobs,
+           "cleaned_up": [j["id"] for j in jobs if j.get("cleaned_up")]}
+    if getattr(env.shell, "keep_detached", False):   # 판 177: 살려 둔 셸 자식(모델이 nohup … & 로 띄운 서버 등)
+        out["kept_detached"] = True
+        out["left_running"] = list(env.shell.left_running)
+    return out
+
+
+ENV_KEEP_BG = "STEWART_KEEP_BACKGROUND"
+
+
+def keep_background(env) -> bool:
+    """판 177: 셸을 거둘 때 모델이 띄워 둔 셸 자식(`nohup … &`)을 살려 두나 — 무인 차례(chat --once · run · 그 작업자)는 기본 켬,
+    사람 있는 chat · 허브는 끔(사람이 모르는 서버를 남기지 않는다). STEWART_KEEP_BACKGROUND=0 이면 무인도 옛 길(묶음째 끝냄)."""
+    v = os.environ.get(ENV_KEEP_BG, "").strip().lower()
+    return bool(getattr(env, "unattended", False)) and v not in ("0", "off", "false", "no")
 
 
 WEB_TOOLS = {"web_search", "web_fetch"}   # 웹 사용 설정(검색 주소)이 없으면 둘 다 뺀다
@@ -1469,6 +1516,11 @@ def finalize_plan(env: ToolEnv, stop_reason: str) -> dict | None:
     return {"path": str(path), "md": str(path.with_suffix(".md")), **plan.data["run"]}
 
 
+BG_DESC = "true 면 따로 띄우고 작업 id 를 바로 돌려준다(동시 4개까지)"
+BG_DESC_181 = (BG_DESC + ". 서버 · 데몬 시작은 이것으로 한다 — `| tail` 같은 파이프로 받으면 떨어져 나간 데몬이 파이프를 쥐어 "
+               "명령이 돌아오지 않는다")   # 판 181(STEWART_PIPE_HANG 켬일 때만 — 끄면 판 180 요청 그대로)
+
+
 TOOLS = {
     "read_file": (read_file, "파일을 줄 번호와 함께 읽는다.", {
         "path": {"type": "string", "description": "작업 폴더 기준 경로 또는 절대 경로"},
@@ -1601,7 +1653,7 @@ TOOLS = {
                   "여러 줄 코드는 write_file 로 파일을 쓴 뒤 실행한다(명령에 넣으려면 python3 - <<'EOF' … EOF).", {
         "command": {"type": "string"},
         "timeout_s": {"type": "number", "description": "초 단위 시간 제한(background 에는 없음)"},
-        "background": {"type": "boolean", "description": "true 면 따로 띄우고 작업 id 를 바로 돌려준다(동시 4개까지)"},
+        "background": {"type": "boolean", "description": BG_DESC},
     }, ["command"]),
     "shell_output": (shell_output, "잘린 run_shell 출력이나 백그라운드 작업의 출력을 글자 위치로 본다.", {
         "id": {"type": "string", "description": "잘림 안내의 출력 번호(예 '1') 또는 run_shell(background=true) 가 준 id(예 'bg1')"},
@@ -1634,6 +1686,7 @@ def shell_pair(names) -> list:
 
 
 def definitions(names: list[str]) -> list[dict]:
+    from .shell import pipe_hang_s
     if names == ["*"]:
         names = [n for n in TOOLS if n not in ORGANIZE_TOOLS and n not in OPT_IN]   # 정리 도구는 정리 프로필에서만 연다
     names = shell_pair(names)
@@ -1642,6 +1695,8 @@ def definitions(names: list[str]) -> list[dict]:
         if n not in TOOLS:
             raise KeyError(f"모르는 도구: {n}")
         _, desc, props, req = TOOLS[n]
+        if n == "run_shell" and pipe_hang_s():
+            props = {**props, "background": {**props["background"], "description": BG_DESC_181}}
         out.append({"type": "function", "function": {
             "name": n, "description": desc,
             "parameters": {"type": "object", "properties": props, "required": req},

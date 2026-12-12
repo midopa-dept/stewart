@@ -8,6 +8,7 @@
 - run 길도 같다: 한 번 다시 보내고, 또 비면 empty_answer(completed 아님).
 """
 
+import os
 import json
 import tempfile
 import unittest
@@ -155,3 +156,18 @@ class TRunEmptyStop(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# 판 171: 이 묶음은 판 169–170 길(끊은 · 빈 생각을 버리고 생각 끄고 다시)을 본다 — 새 길(생각 잇기)은 test_u171_long_run
+_KEEP_OFF = None
+
+
+def setUpModule():
+    global _KEEP_OFF
+    from unittest import mock as _mock
+    _KEEP_OFF = _mock.patch.dict(os.environ, {"STEWART_KEEP_THOUGHT": "0", "STEWART_AUTO_GATE": "0"})
+    _KEEP_OFF.start()
+
+
+def tearDownModule():
+    _KEEP_OFF.stop()

@@ -131,7 +131,11 @@ class TRun(Base):
             s = engine.run(p, Backend("fake", "http://x/v1", "m", "q", 100000), "일해", Recorder(self.tmp / "runs", "t"))
         return s, [m["content"] for m in sent[-1] if m["role"] == "tool"]
 
-    def test_run_denies_outside_write_and_shell(self):
+    def test_run_denies_outside_write_and_shell(self):   # 판 170: 무인 실행을 끈 길(STEWART_UNATTENDED=0) — 켠 길은 test_u170_unattended
+        with mock.patch.dict(os.environ, {"STEWART_UNATTENDED": "0"}):
+            self._denies()
+
+    def _denies(self):
         s, tools = self.go([r(calls=[("write_file", {"path": "../outside/new.txt", "content": "x"})]),
                             r(calls=[("run_shell", {"command": "touch link/sh.txt"})]),
                             r(calls=[("write_file", {"path": "in.txt", "content": "x"})]), r("끝")])

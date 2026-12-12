@@ -44,7 +44,10 @@ from .resume import ResumeError
 _T_START = time.monotonic()   # 판 128: --once 시간 예산의 기준점(바깥 벽시계와 가깝게)
 
 SUMMARY_KEYS = ("stop_reason", "success", "steps", "elapsed_s", "tool_calls", "tool_errors", "parse_failures",
-                "format_failures", "repeat_nudges", "language_retries", "gen_tok_per_s", "prompt_tok_per_s", "e2e_tok_per_s")
+                "format_failures", "repeat_nudges", "language_retries", "gen_tok_per_s", "prompt_tok_per_s", "e2e_tok_per_s",
+                "prompt_tokens_total", "prompt_ms_total", "cache_n_total", "after_worker_prompt_n", "hanja_leak",
+                "hanja_guard", "max_tokens", "think_warning",
+                "retry_n", "retry_prompt_tokens", "retry_completion_tokens", "retry_prompt_ms", "retry_untimed", "retry_unmeasured")   # 판 169: 측정 칸(hanja_guard = 지킴이 상태 — off 면 None, max_tokens = 값(프로필|표|기본))
 
 
 def _common(p: argparse.ArgumentParser, task: bool = True) -> None:
@@ -370,19 +373,40 @@ def cmd_bench(a, profile: Profile, backend: Backend, task: str) -> int:
         "tool_errors": sum(r["tool_errors"] for r in rows),
         "repeat_nudges": sum(r["repeat_nudges"] or 0 for r in rows),
         "language_retries": sum(r["language_retries"] or 0 for r in rows),
+        # 판 169: 입력 토큰·프롬프트 처리 시간·캐시 재사용 합, 작업자에서 돌아온 첫 메인 걸음의 prompt_n(모든 회차), 최종 답 한자 수
+        "prompt_tokens_total": sum(r.get("prompt_tokens_total") or 0 for r in rows),
+        "prompt_ms_total": round(sum(r.get("prompt_ms_total") or 0 for r in rows), 1),
+        "cache_n_total": sum(r.get("cache_n_total") or 0 for r in rows),
+        # 판 169(고침): 버리고 다시 보낸 몫 — 입력 · 생성 합, 프롬프트 시간 합(시간 없는 회차가 하나라도 있으면 null)
+        "retry_prompt_tokens": sum(r.get("retry_prompt_tokens") or 0 for r in rows),
+        "retry_completion_tokens": sum(r.get("retry_completion_tokens") or 0 for r in rows),
+        "retry_prompt_ms": (None if any(r.get("retry_n") and r.get("retry_prompt_ms") is None for r in rows)
+                            else round(sum(r.get("retry_prompt_ms") or 0 for r in rows), 1)),
+        "after_worker_prompt_n": [x for r in rows for x in (r.get("after_worker_prompt_n") or [])],
+        "hanja_leak": sum(r.get("hanja_leak") or 0 for r in rows),
         "runs": rows,
     }
     (bdir / "bench.json").write_text(json.dumps(agg, ensure_ascii=False, indent=2), encoding="utf-8")
     cols = ["run", "stop_reason", "success", "steps", "elapsed_s", "tool_calls", "tool_errors", "parse_failures",
-            "repeat_nudges", "language_retries", "gen_tok_per_s", "e2e_tok_per_s"]
+            "repeat_nudges", "language_retries", "hanja_leak", "hanja_guard", "max_tokens", "prompt_tokens_total", "prompt_ms_total", "cache_n_total",
+            "retry_prompt_tokens", "retry_prompt_ms", "after_worker_prompt_n", "gen_tok_per_s", "e2e_tok_per_s"]
     md = [f"# bench — {profile.name} × {a.n} ({backend.name} {backend.model} {backend.precision})\n",
           f"- 성공 {len(ok)}/{a.n} ({agg['success_rate']:.0%}), 종료 사유 {agg['stop_reasons']}",
           f"- 단계 min/median/max {agg['steps']['min']}/{agg['steps']['median']}/{agg['steps']['max']}, 모두 {steps}",
           f"- 시간 median {agg['elapsed_s']['median']}초, max {agg['elapsed_s']['max']}초, 합 {agg['elapsed_s']['sum']}초, "
           f"벽시계 {agg['wall_s']}초(동시 {jobs}, 백엔드 상한 {backend.concurrency})",
-          f"- 파싱 실패 합 {agg['parse_failures']}, 반복 경고 합 {agg['repeat_nudges']}, 한국어 재요청 합 {agg['language_retries']}\n",
+          f"- 파싱 실패 합 {agg['parse_failures']}, 반복 경고 합 {agg['repeat_nudges']}, 한국어 재요청 합 {agg['language_retries']}, "
+          f"최종 답 한자 합 {agg['hanja_leak']}",
+          f"- 입력 토큰 합 {agg['prompt_tokens_total']}(그 가운데 버리고 다시 보낸 몫 {agg['retry_prompt_tokens']}, "
+          f"프롬프트 시간 {'시간 없음' if agg['retry_prompt_ms'] is None else str(agg['retry_prompt_ms']) + 'ms'}), "
+          f"프롬프트 처리 합 {agg['prompt_ms_total']}ms, 캐시 재사용 합 {agg['cache_n_total']} tok, "
+          f"작업자 뒤 첫 걸음 prompt_n {agg['after_worker_prompt_n'] or '-'}\n",
           "| " + " | ".join(cols) + " | 기록 |", "|" + "---|" * (len(cols) + 1)]
-    md += ["| " + " | ".join(str(r[c]) for c in cols) + f" | {r['dir']}/transcript.md |" for r in rows]
+    def cell(v, c=None, r=None):   # 판 169: 지킴이 상태는 한 줄(ok · 목록 없음(이유))만, 다시 보냄 시간이 없으면 "시간 없음"
+        if c == "retry_prompt_ms" and v is None and (r or {}).get("retry_n"):
+            return "시간 없음"
+        return (v.get("status") or "-") if isinstance(v, dict) else ("-" if v is None else str(v))
+    md += ["| " + " | ".join(cell(r.get(c), c, r) for c in cols) + f" | {r['dir']}/transcript.md |" for r in rows]
     (bdir / "bench.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     print(json.dumps({k: agg[k] for k in ("success", "n", "stop_reasons", "steps", "elapsed_s", "wall_s", "parse_failures")}, ensure_ascii=False))
     print(f"bench: {bdir / 'bench.md'}")
@@ -906,9 +930,10 @@ def main(argv: list[str] | None = None) -> int:
                     return 2
                 from .hubmain import hub_main_form
                 profile, extra = hub_main_form(profile, rec)
+            from . import unattended as _UN
             if a.once and a.worker:   # 판 138: 허브 작업자와 같은 길(_spawn_run)로 한 번
                 sess = ChatSession(profile, backend, rec, confirm=a.confirm, history=history, resumed_from=resumed, stream=False,
-                                   mode=a.mode or "auto", default_mode="auto", think=a.think)
+                                   mode=a.mode or "auto", default_mode="auto", think=a.think, unattended=_UN.on())   # 판 170: 사람 없음
                 try:
                     tools = [x.strip() for x in a.worker_tools.split(",") if x.strip()] if a.worker_tools else None
                     w = sess.run_worker_once(first, write=a.worker == "write", tier=a.tier, tools=tools, max_steps=a.max_steps)
@@ -925,7 +950,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 0 if w.get("stop_reason") in ("completed", "asked") else 1
             if a.once:   # 판 114: 사람 없이 한 차례 — 화면은 지금 화면, 모드는 주지 않으면 auto
                 sess = ChatSession(profile, backend, rec, confirm=a.confirm, history=history, resumed_from=resumed, stream=a.stream,
-                                   mode=a.mode or ("auto" if a.confirm is None else None), default_mode="auto", think=a.think, extra_tools=extra)
+                                   mode=a.mode or ("auto" if a.confirm is None else None), default_mode="auto", think=a.think, extra_tools=extra,
+                                   unattended=_UN.on(), lean=extra is None, task=first)   # 판 170: 사람 없는 차례 — 묻지 않고 끝까지 · 판 171: 가벼운 무인 지시문(메인 꼴)
                 from . import timebudget as TB
                 sess.time_budget = TB.make(a.time_budget, t0=_T_START)   # 판 128: 바깥 벽시계와 같이 프로세스 시작부터
                 sess._tb_each_turn = False
@@ -933,7 +959,9 @@ def main(argv: list[str] | None = None) -> int:
                     out = sess.run_once(first)
                 finally:
                     s = sess.close()
-                print(json.dumps({"run_dir": s["run_dir"], "stop_reason": s["stop_reason"], "success": s["success"]}, ensure_ascii=False))
+                print(json.dumps({"run_dir": s["run_dir"], "stop_reason": s["stop_reason"], "success": s["success"],
+                                  **({"solo_file": str(Path(s["run_dir"]) / s["solo_file"])} if s.get("solo_file") else {})},   # 판 170.1
+                                 ensure_ascii=False))
                 return 0 if out["stop_reason"] in ("completed", "asked") else 1
             from .tui import pick_ui
             ui = pick_ui(a.tui)   # None = 지금 화면(chat.UI)
@@ -1005,6 +1033,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print(json.dumps(_short(s), ensure_ascii=False))
     print(f"transcript: {rec.dir / 'transcript.md'}")
+    if s.get("solo_file"):   # 판 170.1: 사람 없이 혼자 정한 것(설치 · 밖 쓰기)
+        print(f"혼자 정한 것: {rec.dir / s['solo_file']}")
     return 0 if s["success"] else 1
 
 

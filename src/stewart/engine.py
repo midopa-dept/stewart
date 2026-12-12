@@ -12,8 +12,8 @@ import uuid
 from pathlib import Path
 from datetime import datetime
 
-from . import __version__, bounds as BND, hooks as HK, memfile, memory as MEM, selfcheck as SC, think as TH, tools as T
-from .backend import BackendError, chat, chat_stream, is_context_overflow, sync_context
+from . import __version__, bounds as BND, hooks as HK, memfile, memory as MEM, runstat as RS, selfcheck as SC, think as TH, tools as T
+from .backend import BackendError, chat, chat_stream, is_context_overflow, max_tokens_info, max_tokens_label, sync_context
 from .compact import Compactor, est_tokens, mask_roll, repeat_stats, reply_reserve, settings as compact_settings
 from .check import CheckContext, ToolCall, load_check
 from .config import Backend, Profile
@@ -27,6 +27,8 @@ from . import images as IMG
 from . import manager as MG
 from . import guard as G
 from . import clarify
+from . import unattended as UN
+from . import autonomy as AU
 from . import envinfo
 from . import skills as SK
 from . import delegate as DG
@@ -143,12 +145,17 @@ def empty_stop(resp: dict) -> bool:
     return ch.get("finish_reason") != "length" and not (m.get("content") or "").strip() and not m.get("tool_calls")
 
 
-def _outside_check(bd, env, name: str, args: dict, parent: dict) -> tuple[str | None, str | None]:
-    """(거부 사유 | None, 'write'|'read'|None). parent 에 ask_outside 가 있으면(chat 의 작업자) 사람에게 묻는다."""
+def _outside_check(bd, env, name: str, args: dict, parent: dict, auto: list | None = None) -> tuple[str | None, str | None]:
+    """(거부 사유 | None, 'write'|'read'|None). parent 에 ask_outside 가 있으면(chat 의 작업자) 사람에게 묻는다.
+    판 170: 무인 실행(env.unattended)이면 밖 쓰기를 거부하지 않고 그 경로를 auto 에 담아 돌려준다(None, None)."""
     paths = [p for p in [bd.tool_write(name, args)] if p]
     if name == "run_shell":
         cwd = getattr(env.shell, "cwd", None) if env.shell is not None else None
         paths += [p for p in bd.shell_outside(str(args.get("command") or ""), cwd) if p not in paths]
+    if paths and getattr(env, "unattended", False):
+        if auto is not None:
+            auto += paths
+        paths = []
     if paths:
         ask = parent.get("ask_outside")
         return (ask(name, args, paths, "write") if ask else BND.RUN_DENY.format(path=", ".join(paths))), "write"
@@ -341,12 +348,15 @@ def memory_for(profile: Profile, interactive: bool = False) -> tuple[str, list[d
 
 def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps: int | None = None,
         history: list[dict] | None = None, resumed_from: str | None = None, mode: str | None = None,
-        parent: dict | None = None, images: list | None = None) -> dict:
+        parent: dict | None = None, images: list | None = None, unattended: bool | None = None) -> dict:
     """history 가 있으면(--continue·--resume) 그 대화 뒤에 task 를 새 사람 입력으로 붙여 이어 간다.
     mode: auto(기본) 또는 plan(읽기 도구만, 계획을 최종 답으로). 사람에게 묻는 edits·ask 는 run 에서 쓸 수 없다.
     parent: 작업자(delegate)로 돌 때 부모가 주는 것 — cps(체크포인트 공유), env(웹 상한·기록 공유),
     ask(name, args) → 거부 사유|None(chat 부모의 확인 질문; 있으면 edits·ask 모드를 쓸 수 있다), on_call(name, args)(화면 줄)."""
     parent = parent or {}
+    # 판 170: 사람 없는 차례 — 맨 위 run 은 늘 무인(사람이 없다), 작업자는 부모 env 의 것을 따른다(chat 작업자는 사람 있음)
+    un = (bool(getattr(parent["env"], "unattended", False)) if parent.get("env") is not None
+          else ((not parent and UN.on()) if unattended is None else bool(unattended)))
     task0 = task   # 색인에는 엔진이 붙이기 전의 과제 글
     depth = 1 if parent else 0
     exec_mode = M.check_mode(mode or profile.mode or "auto", interactive=bool(parent.get("ask")))
@@ -355,7 +365,7 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
     hide_env(backend.api_key_env)          # 백엔드 키 변수는 모델 셸 환경에서 뺀다(판 69)
     base_names = [t for t in DG.other_tools(clarify.other_tools(profile.tools)) if t != SK.NAME]
     tool_defs = T.definitions(base_names) if base_names else []
-    if profile.tools and clarify.wanted(profile.tools, profile.output_format):
+    if profile.tools and clarify.wanted(profile.tools, profile.output_format) and not un:   # 판 170: 무인 실행에는 물을 사람이 없다
         tool_defs.append(clarify.DEFINITION)   # 되묻기(ask_user): 부르면 질문을 최종 출력으로 두고 끝낸다
     if profile.tools and DG.wanted(profile.tools, depth):
         tool_defs.append(DG.DEFINITION)   # 작업자에게 맡기기(작업자는 다시 맡기지 못한다)
@@ -399,6 +409,9 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
     env = T.ToolEnv(workdir=profile.workdir, shell_timeout_s=profile.shell_timeout_s, web=web,
                      artifacts_dir=rec.dir, **T.secret_options(profile))
     env.vision = bool(backend.vision)
+    env.unattended = un
+    keep = un and AU.on(AU.ENV_KEEP)   # 판 171: 생각 잇기(무인 실행)
+    env.solo = (parent["env"].solo if parent.get("env") is not None else None) or (UN.new_solo() if un else None)
     if parent.get("env") is not None:   # 웹 검색 상한·가져오기 기록은 부모와 같은 수를 쓴다
         pe = parent["env"]
         env.search_log, env.search_counts, env.fetch_log, env.fetch_cache = pe.search_log, pe.search_counts, pe.fetch_log, pe.fetch_cache
@@ -432,6 +445,9 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
     from . import promptparts as PP, slim as _SL
     pparts = PP.of(profile)   # 판 154: 등급 prompt 칸(지시문 절 켬끔) — 없으면 지금 그대로
     system = PP.apply_base(profile.system.strip(), pparts)
+    un_changed = None
+    if un:   # 판 170: 묻기 · 사람 손 카드 줄을 빼고 "사람이 없다" 한 줄(한국어 원문에 — 영어판은 아래에서 줄마다 옮긴다)
+        system, un_changed = UN.system(system)
     ftext, filler_info = PP.filler(pparts)   # 판 154: 측정용 — 프로필 지시 끝(기억 글·스킬 색인 앞)에 그대로
     if ftext:
         system += "\n\n" + ftext
@@ -455,6 +471,12 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                    + json.dumps(profile.output_schema, ensure_ascii=False))
     if profile.language == "ko":
         system += "\n\n최종 보고(사람이 읽는 글)는 반드시 한국어로 쓴다. 코드·파일 이름·명령은 원문 그대로 둔다."
+    from . import promptlang as PL
+    plang = PL.lang()   # 판 169: 전역 prompt_lang(기본 ko) — en 이면 지시문 줄·도구 설명을 영어판으로(이름·인자는 그대로)
+    if plang == "en":
+        system = PL.system(system)
+        tool_defs = PL.defs(tool_defs)
+        tool_names = [d["function"]["name"] for d in tool_defs]
     if exec_mode == "plan":
         task = M.PLAN_NOTE + "\n\n" + task
     task = envinfo.user_note(env_info) + "\n\n" + task
@@ -474,12 +496,17 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
             img_desc.append(desc)
         messages[-1]["content"] = IMG.content(messages[-1]["content"], parts)
 
+    from . import runloop as RX, thinkbudget as TBG   # 판 175: run 길 · 작업자에 판 171–174(같은 손잡이 · 같은 기본)
+    rx = RX.RunExtras(profile, backend, rec, env, task0, un, plang, max_steps, None)
+    from . import argcap as AC
+    acap = AC.ArgCap(AC.cap_from_env(), profile.workdir, plang)   # 판 177 C: 큰 인자 상한(기본 끔)
+    tool_defs = rx.patch(tool_defs, messages)
     meta = {
-        "engine": "stewart", "engine_version": __version__, "engine_git": _git_rev(),
+        "engine": "stewart", "engine_version": __version__, "engine_git": _git_rev(), **({"prompt_lang": "en"} if plang == "en" else {}),
         "profile": profile.name, "profile_path": str(profile.path), "backend": backend.public(),
         "workdir": str(profile.workdir), "tools": tool_names, "max_steps": max_steps,
         "max_consecutive_errors": profile.max_consecutive_errors, "output_format": profile.output_format,
-        "max_tokens": profile.max_tokens or backend.params.get("max_tokens"),
+        "max_tokens": max_tokens_info(profile, backend)[0], "max_tokens_src": max_tokens_info(profile, backend)[1],   # 판 169
         "action_check": profile.action_check or "stewart.check:allow_all", "exec_mode": exec_mode,
         "web_search": ({k: v for k, v in web.items() if k != "url"} | {"url_host": web["url"].split("/")[2] if "://" in web["url"] else web["url"]})
                       if web else ("꺼짐(검색 주소 없음)" if "web_search" in profile.tools else None),
@@ -502,6 +529,8 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                                                           **({"tier": {"name": tier.get("name"), "budget_source": "tier" if tier.get("budget") else None,
                                                                        "think": tier.get("think") or {}}} if tier else {})})
     rec.event("run_start", meta=meta, messages=messages)
+    if un and not parent:
+        rec.event("unattended", prompt_changed=un_changed or [], ask_user=False)   # 판 170
     if tool_defs:   # 학습 내보내기(판 90): 보낸 도구 정의 그대로(대화형은 chat 이 바뀔 때마다 남긴다)
         rec.event("tool_defs", step=0, defs=tool_defs)
     if parent.get("cps") is not None:   # 작업자: 부모의 지금 체크포인트에 쓴다(/undo·rewind 가 덮는다)
@@ -511,12 +540,25 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
         cps.begin(task.splitlines()[0] if task else "")
     rec.md_header(meta, task)
 
+    from . import hanja as HJ
+    hguard = HJ.Guard.for_backend(backend)   # 판 169: 한자 지킴이(기본 off). 실행 하나 = 차례 하나. on 인데 목록을 못 쓰면 여기서 ConfigError
+    hguard.start_turn()
+    if hguard.warning:
+        print(f"stewart: 경고 — {hguard.warning}", file=sys.stderr)
+    if hguard.mode != "off":
+        rec.event("hanja_guard", step=0, mode=hguard.mode, status=hguard.status, ban_n=len(hguard.ban))
+    think_warn, think_ignored = TH.pinned_off_note(backend, tks, mt.get("thinking"))   # 판 169: 백엔드가 생각을 박아 끄면 조용히 덮지 않는다
+    if think_warn:
+        print(f"stewart: 경고 — {think_warn}", file=sys.stderr)
+        rec.event("think_pinned_off", step=0, backend=backend.name, ignored=think_ignored)
+    acc = RS.Acc()   # 판 169: 측정 칸(프롬프트 시간·캐시 재사용 합, 작업자 뒤 첫 걸음 prompt_n)
     st = dict(steps=0, tool_calls=0, tool_errors=0, parse_failures=0, format_failures=0, denied=0, repeat_nudges=0, language_retries=0,
               forced_final=False, completion_tokens=0, prompt_tokens_total=0, last_prompt_tokens=0, model_time_s=0.0,
               pred_n=0, pred_ms=0.0, prompt_n=0, prompt_ms=0.0)
     st.update(tool_error_kinds={}, broken_toolcalls={}, reasoning_tokens=None, call_results={}, same_call_same_result=0,
               same_call_diff_result=0)   # 결함 기록(도구 오류 유형·버린 툴콜·생각 토큰·같은 호출 결과)
     comps = CM.Components(rec)            # 구성 요소 사건 기록(기록만, STEWART_COMPONENT_EVENTS=0 이면 끔)
+    rx.comps = comps
     prompt_mark = 0                      # 마지막 응답 때의 메시지 수(그 뒤 붙은 것만 어림해 프롬프트 크기를 잰다)
     cset = compact_settings(profile, 0.7, 8)       # 프로필 + STEWART_COMPACT_*
     cmode = compact_mode()                         # 평가 손잡이(판 66). 없으면 None = 예전 동작 그대로
@@ -528,10 +570,12 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
 
     def new_comp():
         base = compact_base(backend, profile)   # 판 116: 등급 예산(작업자) — 등급 없으면 max_context 그대로
-        return Compactor((cmode["window"] or base) if cmode else base, cset["ratio"], cset["keep_recent"], fold=cset["fold"],
+        win = (cmode["window"] or base) if cmode else base
+        res = (tks["max_tokens"] if tks["max_tokens"] and TH.is_on(backend, None) else reply_reserve(profile, backend))
+        ex = {} if cmode else rx.compactor_extra(win - min(int(res or 0), win // 2))   # 판 175: STEWART_COMPACT_AT · TARGET(판 172)
+        return Compactor(win, ex.pop("ratio", cset["ratio"]), cset["keep_recent"], fold=cset["fold"],
                          plan_count=lambda: len(env.plan.items) if env.plan is not None else 0,
-                         reserve=(tks["max_tokens"] if tks["max_tokens"] and TH.is_on(backend, None)
-                                  else reply_reserve(profile, backend)), tail_tokens=bool(cmode))
+                         reserve=res, tail_tokens=bool(cmode), **ex)
     comp = new_comp()
     cstate = {"clip_step": -1, "sum_step": -1, "folds": 0}
     if cset["env"] or cset["ignored"]:
@@ -582,6 +626,7 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
         kw, cap = RF.notool_kw(rf, mt, backend=backend, think_max=tks["max_tokens"])
         r = RF.call(chat, backend, messages, kw, cap)
         u = r["usage"]
+        acc.add(u, r.get("timings"), "side")   # 판 169: 서버에 보낸 요청은 모두 측정 칸에
         st["model_time_s"] += r["elapsed_s"]
         st["completion_tokens"] += u.get("completion_tokens") or 0
         st["prompt_tokens_total"] += u.get("prompt_tokens") or 0
@@ -622,16 +667,49 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                        "last_role": messages[-1]["role"]}
         mode = None
         try:
-            overflow_done = length_done = empty_done = repeat_done = False
+            overflow_done = length_done = empty_done = False
+            repeat_n, rep_ov = 0, {}   # 판 169: 이 걸음에서 되풀이로 끊은 수 · 생각 켠 채 다시 물을 때 덧씌우는 샘플링
+            cont_n = 0                 # 판 171: 빈 잘림 · 빈 멈춤에서 받은 생각을 넣고 생각 켠 채 이은 수
+            bud, bstage, bused, bwatch = rx.budget(step), 0, None, False   # 판 175: 걸음당 생각 예산(판 174)
+            ccap = None   # 판 184: continue 앞채움 요청의 생각 상한
+            pre = None   # 판 179 P2: continue 앞채움 메시지(받은 뒤 대화에서 뺀다)
+            pre_src = None   # 판 180: 앞채움 출처 {"src": budget | thinkoff, "path", "note"}(떨어질 길을 가른다)
+            pf_failed = False   # 판 180: 이 걸음에서 앞채움이 이미 실패했나(한 걸음에 앞채움 실패는 한 번)
             extra: dict = {}
+
+            def can_prefill(think: str) -> bool:   # 판 180 A: 도구 없는 마무리 · 형식 강제(스트리밍 아님)에는 걸지 않는다
+                return (rx.to_mode != "off" and not rx.prefill_broken and not pf_failed and not force_format and not force_final
+                        and bool((think or "").strip()))
+
+            def thinkoff(path: str, think: str, note: str | None):
+                """판 180 A: 생각 끔 대신 받은 생각을 꼴 B 앞채움으로(돌려줌 = 앞채움 메시지). 걸 수 없으면 옛 길(생각 끔 + 알림)."""
+                nonlocal pre, pre_src, extra
+                if can_prefill(think):
+                    pre = TBG.prefill(think)
+                    pre_src = {"src": "thinkoff", "path": path, "note": note}
+                    messages.append(pre)
+                    rx.bump("think_off_prefills")   # 요약은 rx.close 가 싣는다
+                    return pre
+                if note:
+                    messages.append({"role": "user", "content": note})
+                extra = {"thinking": False}
+                return None
             est = think_tokens = None
             u0 = {}
             while True:   # 문맥 넘침이면 한 번 접고 다시. 생각만 하다 잘린 빈 답이면 생각 끔 + 알림으로 한 번 다시
+                from_pre = from_src = None   # 판 179: 이번 응답이 앞채움 요청의 것이면 그 앞채움 메시지(판 180: 출처도)
                 try:
                     kw = {**mt, **extra}
                     est = (st["last_prompt_tokens"] + est_tokens(json.dumps(messages[prompt_mark:], ensure_ascii=False))
                            if st["last_prompt_tokens"] else est_tokens(json.dumps(messages, ensure_ascii=False)))
                     kw.update(TH.call_kwargs(backend, tks, kw.get("thinking"), est, first=step == 1))   # 생각 켬 차례만
+                    kw = HJ.into_kwargs(kw, hguard.fields(messages[1:]))
+                    if rep_ov:
+                        kw = {**kw, "overrides": {**(kw.get("overrides") or {}), **rep_ov}}
+                    bwatch = False
+                    use_rep = bool(tks.get("repeat_cut") and (repeat_n < AU.cont_max() if keep else repeat_n <= tks.get("repeat_retry", 0))
+                                   and kw.get("thinking") is not False)
+                    use_bud = bud is not None and bstage < 2 and TH.is_on(backend, kw.get("thinking"))
                     if force_format:
                         mode = "형식 강제(response_format, 도구 없음)"
                         rf = {"type": "json_schema", "json_schema": {"name": "output", "schema": profile.output_schema}}
@@ -639,26 +717,123 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                     elif force_final:
                         mode = "마무리 강제(반복 감지, 도구 없음)"
                         resp, dt = chat(backend, messages, None, **kw)
-                    elif tks.get("repeat_cut") and not repeat_done and kw.get("thinking") is not False:   # 판 159: 생각 되풀이 끊개
+                    elif use_rep or use_bud or pre is not None:   # 판 179: 앞채움 요청도 이 길(뺄 자리) · 판 159: 생각 되풀이 끊개(판 171: 잇기는 걸음당 상한까지) · 판 175: 생각 예산(판 174)
                         t_req = time.monotonic()
+                        near = tks.get("repeat_near", True)   # 판 177: 이음(keep)에서도 near 를 센다(=0 이면 exact 만)
+                        od = TH.RepeatWatch(tks["repeat_cut"], near=near).cut if use_rep else (lambda _t, _th: None)
+                        if use_bud:
+                            od = TBG.BudgetWatch(bud["budget"] if bstage == 0 else (ccap or TBG.residual(bud["budget"]))).wrap(od)
+                            bwatch = True
                         try:
-                            resp, dt = chat_stream(backend, messages, tool_defs, on_delta=TH.RepeatWatch(tks["repeat_cut"]).cut, **kw)
+                            p_now = pre   # 판 179 P2: 앞채움은 이 요청에만 싣고, 받든 실패하든 대화에서 뺀다
+                            from_pre, from_src = p_now, pre_src
+                            try:
+                                resp, dt = chat_stream(backend, messages, tool_defs, on_delta=od, **kw)
+                            finally:
+                                if p_now is not None:
+                                    RX._drop(messages, p_now)
+                            if p_now is not None:
+                                TBG.merge_prefill(resp, p_now)
+                                if not (empty_length(resp) or empty_stop(resp)):   # 빈 답이면 아래 안전 길이 ok=false 를 남긴다
+                                    ct = ((resp.get("usage") or {}).get("prompt_tokens_details") or {}).get("cached_tokens")
+                                    if (pre_src or {}).get("src") == "thinkoff":
+                                        rec.event("think_off_prefill", step=step, path=pre_src["path"], ok=True, cached_tokens=ct)
+                                    else:
+                                        rec.event("think_budget_prefill", step=step, ok=True, cached_tokens=ct)
+                                pre, pre_src, bwatch = None, None, True   # 끊긴 걸음의 받는 응답 — 예산 한 줄을 남긴다
+                                if ccap:   # 판 184: 상한 안에서 끝난 이어 쓰기 — 뒤 상태는 판 183 과 같게
+                                    bstage, ccap = 2, None
+                        except TBG.ThinkBudget as e:   # 예산에 닿음 — 그때까지의 생각을 넣고 다음 행동으로(같은 걸음에 예산 한 번)
+                            bstage += 1
+                            bused = e.info["used"] if bused is None else bused
+                            dtc = time.monotonic() - t_req
+                            st["model_time_s"] += dtc
+                            acc.cut()
+                            cont = bstage == 1 and rx.cont_on()   # 판 179 P2: 생각 끄지 않고 앞채움으로 이어 답만
+                            part = (getattr(e, "partial", None) or {}).get("reasoning_content") or ""
+                            if ccap and p_now is not None and (from_src or {}).get("src") == "budget":   # 판 184
+                                rec.event("think_cont_cap", step=step, cap=ccap, used=e.info["used"], reopened_chars=len(part))
+                                part = TBG.prefill_think(p_now) + "\n\n" + part
+                                ccap = None
+                            opf = not cont and bstage >= 2 and can_prefill(part)   # 판 180 A1
+                            pre = rx.budget_cut(step, bud, e.info, dtc, getattr(e, "partial", None), bstage, messages, prefill=cont,
+                                                off_prefill=opf)
+                            if cont:
+                                pre_src = {"src": "budget"}
+                                ccap = TBG.cont_cap(bud["budget"])   # 판 184
+                                bstage = 1 if ccap else 2
+                            elif opf:   # 판 180 A1: 남은 몫도 넘음 — 생각 끔 대신 남은 몫 생각을 앞채움으로(판 174 알림은 앞채움이 실패할 때만)
+                                thinkoff("budget_stage2", part, TBG.note(plang, bud["budget"], AU.kept_thought(part)[0] or "(없음)"))
+                            elif bstage >= 2:
+                                extra = {"thinking": False}
+                            continue
                         except TH.ThinkRepeat as e:
-                            repeat_done = True
+                            repeat_n += 1
+                            if keep:   # 판 171: 끊은 데까지의 생각을 넣고 생각 켠 채 잇는다(생각 끄고 다시 없음)
+                                rep_ov = TH.repeat_retry_overrides(tks, backend, kw, repeat_n)
+                                dtc = time.monotonic() - t_req
+                                think = (getattr(e, "partial", None) or {}).get("reasoning_content") or ""
+                                kept, dropped = AU.kept_thought(think)
+                                st["think_repeat_cuts"] = st.get("think_repeat_cuts", 0) + 1
+                                st["think_continues"] = st.get("think_continues", 0) + 1
+                                st["model_time_s"] += dtc
+                                acc.cut()
+                                rec.event("think_repeat_cut", step=step, elapsed_s=round(dtc, 3), **e.info, stage=repeat_n, next="continue",
+                                          retry_sampling=rep_ov, reasoning_content=think, kept_chars=len(kept), dropped_chars=dropped,
+                                          dropped_tokens_est=est_tokens(think) - est_tokens(kept) if think else 0)
+                                comps.fire("think_repeat", step, "near_paragraph" if e.info.get("rule") == "near" else "same_paragraph", "retry",
+                                           count=e.info["count"], at=e.info["at"], para_hash=e.info["para_hash"],
+                                           think_chars=e.info["think_chars"], paragraphs=e.info["paragraphs"],
+                                           rule=e.info.get("rule", "exact"), stage=repeat_n, next="continue", kept_chars=len(kept))
+                                rec.md(f"> 생각이 같은 문단을 {e.info['count']}번 되풀이 → 끊고 그때까지의 생각 {len(kept)}자를 넣어 잇는다\n")
+                                messages.append({"role": "user", "content": AU.note(plang, "cont_repeat", kept=kept) if kept.strip()
+                                                 else AU.tr(plang, REPEAT_THINK_NOTE)})
+                                continue
+                            again = repeat_n <= tks.get("repeat_retry", 0)   # 판 169: 먼저 생각 켠 채 다시, 다 쓰면 생각 끔
+                            rep_ov = TH.repeat_retry_overrides(tks, backend, kw, repeat_n) if again else {}
                             dtc = time.monotonic() - t_req
                             st["think_repeat_cuts"] = st.get("think_repeat_cuts", 0) + 1
                             st["model_time_s"] += dtc
-                            rec.event("think_repeat_cut", step=step, elapsed_s=round(dtc, 3), **e.info,
+                            acc.cut()   # 판 169: 도중에 끊은 요청(usage 없음 — retry_unmeasured)
+                            rk = AU.kept_thought((getattr(e, "partial", None) or {}).get("reasoning_content") or "")[0]
+                            rpf = not again and can_prefill(rk)   # 판 180 A2: 되풀이 마지막 단을 앞채움으로
+                            rnext = "think_again" if again else ("prefill" if rpf else "think_off")
+                            rec.event("think_repeat_cut", step=step, elapsed_s=round(dtc, 3), **e.info, stage=repeat_n,
+                                      next=rnext, **({"retry_sampling": rep_ov} if again else {}),
                                       reasoning_content=(getattr(e, "partial", None) or {}).get("reasoning_content") or "")
-                            comps.fire("think_repeat", step, "same_paragraph", "retry", count=e.info["count"], at=e.info["at"],
-                                       para_hash=e.info["para_hash"], think_chars=e.info["think_chars"], paragraphs=e.info["paragraphs"])
-                            rec.md(f"> 생각이 같은 문단을 {e.info['count']}번 되풀이 → 그 걸음을 끊고 생각 끔 + 알림으로 같은 단계 다시\n")
-                            messages.append({"role": "user", "content": REPEAT_THINK_NOTE})
+                            near = e.info.get("rule") == "near"   # 판 169: 가까운 되풀이(think.RepeatWatch._near)
+                            comps.fire("think_repeat", step, "near_paragraph" if near else "same_paragraph", "retry", count=e.info["count"],
+                                       at=e.info["at"], para_hash=e.info["para_hash"], think_chars=e.info["think_chars"],
+                                       paragraphs=e.info["paragraphs"], rule=e.info.get("rule", "exact"),
+                                       stage=repeat_n, next=rnext,
+                                       **({"similarity": e.info["similarity"]} if near else {}))
+                            what = f"생각이 {'비슷한' if near else '같은'} 문단을 {e.info['count']}번 되풀이"
+                            if again:   # 끊은 생각은 맥락에 넣지 않았다 — 알림 없이 샘플링만 바꿔 생각 켠 채 다시
+                                rec.md(f"> {what} → 그 걸음을 끊고 생각 켠 채 다시(presence_penalty {rep_ov['presence_penalty']}, seed 바꿈)\n")
+                                continue
+                            if rpf:   # 판 180 A2: 끊긴 생각(되풀이 문단은 한 번)을 앞채움으로 — 판 169 알림은 앞채움이 실패할 때만
+                                rec.md(f"> {what} → 그 걸음을 끊고 끊긴 생각을 앞채움으로 붙여 답으로 잇는다\n")
+                                thinkoff("repeat", rk, AU.tr(plang, REPEAT_THINK_NOTE))
+                                continue
+                            rec.md(f"> {what} → 그 걸음을 끊고 생각 끔 + 알림으로 같은 단계 다시\n")
+                            messages.append({"role": "user", "content": AU.tr(plang, REPEAT_THINK_NOTE)})
                             extra = {"thinking": False}
                             continue
                     else:
                         resp, dt = chat(backend, messages, tool_defs, **kw)
                 except BackendError as e:
+                    if pre is not None and not is_context_overflow(e):   # 판 179: 앞채움 요청 오류 — 이 끊김은 한 번 residual 로
+                        pf_failed = True
+                        if (pre_src or {}).get("src") == "thinkoff":   # 판 180: 생각 끔 앞채움 오류 — 옛 길로
+                            fb = rx.thinkoff_fallback(step, pre, pre_src, messages, "error", plang, CO.limit_of(profile, backend), status=e.status)
+                            cont_n += fb["cont"]
+                            extra = fb["extra"]
+                        else:
+                            rx.prefill_fallback(step, bud, pre, messages, "error", status=e.status)
+                            bstage = 1
+                        pre, pre_src = None, None
+                        continue
+                    pre, pre_src = None, None
                     c = comp.maybe(messages, st["last_prompt_tokens"], step, force=True, keep=1) \
                         if not overflow_done and is_context_overflow(e) else None
                     if not c:
@@ -672,8 +847,78 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                     rec.md(f"> 문맥 넘침({e.status}) → 접고 같은 단계 다시: 메시지 {c['from']}~{c['to'] - 1} 중 {c['clipped']}개 줄임"
                            f"({c['chars_before']}자 → {c['chars_after']}자)\n")
                     continue
+                if from_pre is not None and (empty_length(resp) or empty_stop(resp)):
+                    # 판 179: 앞채움 뒤에도 생각만 내고 답 · 도구가 비었다 — 생각 끔(3단)으로 가지 않고 한 번 residual 로
+                    u0 = resp.get("usage") or {}
+                    st["model_time_s"] += dt
+                    st["completion_tokens"] += u0.get("completion_tokens") or 0
+                    st["prompt_tokens_total"] += u0.get("prompt_tokens") or 0
+                    acc.add(u0, resp.get("timings") or {}, "retry")
+                    pf_failed = True
+                    if (from_src or {}).get("src") == "thinkoff":   # 판 180: 생각 끔 앞채움 뒤에도 빈 답 — 옛 길로
+                        fb = rx.thinkoff_fallback(step, from_pre, from_src, messages, "empty", plang, CO.limit_of(profile, backend))
+                        cont_n += fb["cont"]
+                        extra = fb["extra"]
+                    else:
+                        rx.prefill_fallback(step, bud, from_pre, messages, "empty")
+                        bstage = 1
+                    continue
+                if bstage and not length_done and (empty_length(resp) or empty_stop(resp)):
+                    # 판 175: 예산에서 끊은 뒤 빈 답 — 생각 끈 채 한 번 더(판 174 와 같은 길)
+                    length_done = empty_done = True
+                    u0 = resp.get("usage") or {}
+                    st["model_time_s"] += dt
+                    st["completion_tokens"] += u0.get("completion_tokens") or 0
+                    st["prompt_tokens_total"] += u0.get("prompt_tokens") or 0
+                    st["empty_stop_retries"] = st.get("empty_stop_retries", 0) + 1
+                    acc.add(u0, resp.get("timings") or {}, "retry")
+                    m0 = ((resp.get("choices") or [{}])[0].get("message") or {})
+                    pf = thinkoff("budget_empty", m0.get("reasoning_content") or m0.get("reasoning") or "", AU.tr(plang, EMPTY_NOTE))   # 판 180 A3
+                    rec.event("empty_retry", step=step, elapsed_s=dt, usage=u0, timings=resp.get("timings") or {},
+                              finish_reason=(resp.get("choices") or [{}])[0].get("finish_reason"),
+                              next="prefill" if pf is not None else "think_off", after="think_budget")
+                    continue
                 if length_done or not (empty_length(resp) or empty_stop(resp)):
+                    if bud is not None:   # 판 175: 받는 응답마다 예산 한 줄(스트리밍이 아니어서 못 건 요청은 applied = false)
+                        if bwatch:
+                            rx.budget_event(step, bud, bstage, bused, resp)
+                        else:
+                            rx.no_stream(step, bud, "thinking_off" if not TH.is_on(backend, kw.get("thinking")) else "no_stream")
+                    if repeat_n:   # 판 169: 되풀이로 끊은 걸음이 어느 단계에서 끝났나
+                        st["think_repeat_ended_on" if kw.get("thinking") is not False else "think_repeat_ended_off"] = \
+                            st.get("think_repeat_ended_on" if kw.get("thinking") is not False else "think_repeat_ended_off", 0) + 1
+                        rec.event("think_repeat_done", step=step, cuts=repeat_n,
+                                  ended="think_on" if kw.get("thinking") is not False else "think_off")
                     break
+                if keep and cont_n < AU.EMPTY_CONT_MAX and kw.get("thinking") is not False:   # 판 171: 받은 생각을 넣고 생각 켠 채 한 번 잇는다
+                    m0 = ((resp.get("choices") or [{}])[0].get("message") or {})
+                    t0 = m0.get("reasoning_content") or m0.get("reasoning") or ""
+                    if t0.strip():
+                        kind = "cont_length" if empty_length(resp) else "cont_empty"
+                        first = rx.to_mode == "first" and can_prefill(t0)   # 판 180 (나): 이음 앞에 앞채움 먼저
+                        if not first:
+                            cont_n += 1
+                        u0 = resp.get("usage") or {}
+                        tim0 = resp.get("timings") or {}
+                        st["model_time_s"] += dt
+                        st["completion_tokens"] += u0.get("completion_tokens") or 0
+                        st["prompt_tokens_total"] += u0.get("prompt_tokens") or 0
+                        st["think_continues"] = st.get("think_continues", 0) + 1
+                        k = "length_empty_retries" if kind == "cont_length" else "empty_stop_retries"
+                        st[k] = st.get(k, 0) + 1
+                        acc.add(u0, tim0, "retry")
+                        kept, dropped = AU.kept_thought(t0)
+                        rec.event("length_retry" if kind == "cont_length" else "empty_retry", step=step, elapsed_s=dt, usage=u0,
+                                  timings=tim0, finish_reason=(resp.get("choices") or [{}])[0].get("finish_reason"),
+                                  reasoning_content=t0, next="prefill" if first else "continue", kept_chars=len(kept), dropped_chars=dropped)
+                        if first:
+                            rec.md("> 생각만 하고 본문·도구 호출 없음 → 받은 생각을 앞채움으로 붙여 답으로 잇는다\n")
+                            thinkoff(kind, t0, None)
+                            pre_src["think"] = t0
+                            continue
+                        rec.md(f"> 생각만 하고 본문·도구 호출 없음 → 받은 생각 {len(kept)}자를 넣고 생각 켠 채 잇는다\n")
+                        messages.append({"role": "user", "content": AU.note(plang, kind, kept=kept, mt=CO.limit_of(profile, backend))})
+                        continue
                 if empty_stop(resp):   # 판 130: 생각만 내고 본문·툴콜 없이 멈춤 — 빈 글을 답으로 받지 않고 생각 끄고 한 번 다시
                     length_done = empty_done = True
                     st["empty_stop_retries"] = st.get("empty_stop_retries", 0) + 1
@@ -682,12 +927,15 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                     st["completion_tokens"] += u0.get("completion_tokens") or 0
                     st["prompt_tokens_total"] += u0.get("prompt_tokens") or 0
                     m0 = ((resp.get("choices") or [{}])[0].get("message") or {})
-                    rec.event("empty_retry", step=step, elapsed_s=dt, usage=u0,
+                    tim0 = resp.get("timings") or {}
+                    acc.add(u0, tim0, "retry")   # 판 169: 버린 요청도 측정 칸에(retry_*)
+                    pf = thinkoff("empty_stop", m0.get("reasoning_content") or m0.get("reasoning") or "", AU.tr(plang, EMPTY_NOTE))   # 판 180 A4
+                    rec.event("empty_retry", step=step, elapsed_s=dt, usage=u0, timings=tim0,
                               finish_reason=(resp.get("choices") or [{}])[0].get("finish_reason"),
-                              reasoning_content=m0.get("reasoning_content") or m0.get("reasoning") or "")
-                    rec.md("> 생각만 하고 본문·도구 호출 없이 멈춤 → 생각 끔 + 알림으로 같은 단계 다시\n")
-                    messages.append({"role": "user", "content": EMPTY_NOTE})
-                    extra = {"thinking": False}
+                              reasoning_content=m0.get("reasoning_content") or m0.get("reasoning") or "",
+                              **({"next": "prefill"} if pf is not None else {}))
+                    rec.md("> 생각만 하고 본문·도구 호출 없이 멈춤 → " + ("받은 생각을 앞채움으로 붙여 답으로 잇는다\n" if pf is not None
+                                                               else "생각 끔 + 알림으로 같은 단계 다시\n"))
                     continue
                 length_done = True   # 첫 응답은 기록만 하고 버린다(본문·툴콜 없음)
                 st["length_empty_retries"] = st.get("length_empty_retries", 0) + 1
@@ -699,11 +947,14 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                 m0 = ((resp.get("choices") or [{}])[0].get("message") or {})
                 t0 = m0.get("reasoning_content") or m0.get("reasoning") or ""
                 think_tokens = (u0.get("completion_tokens_details") or {}).get("reasoning_tokens")
-                rec.event("length_retry", step=step, elapsed_s=dt, usage=u0, reasoning_content=t0, think_tokens=think_tokens,
-                          length_stats={"think": repeat_stats(t0), "content": repeat_stats(m0.get("content") or "")})
-                rec.md(f"> 생각만 하다 상한(max_tokens)에 닿아 빈 답 → 생각 끔 + 알림으로 같은 단계 다시\n")
-                messages.append({"role": "user", "content": LENGTH_NOTE})
-                extra = {"thinking": False}   # backend.chat 이 chat_template_kwargs.enable_thinking 만 바꿔 끼운다
+                tim0 = resp.get("timings") or {}
+                acc.add(u0, tim0, "retry")   # 판 169: 버린 요청도 측정 칸에(retry_*)
+                pf = thinkoff("empty_length", t0, AU.tr(plang, LENGTH_NOTE))   # 판 180 A5(옛 길: backend.chat 이 enable_thinking 만 바꿔 끼운다)
+                rec.event("length_retry", step=step, elapsed_s=dt, usage=u0, timings=tim0, reasoning_content=t0, think_tokens=think_tokens,
+                          length_stats={"think": repeat_stats(t0), "content": repeat_stats(m0.get("content") or "")},
+                          **({"next": "prefill"} if pf is not None else {}))
+                rec.md("> 생각만 하다 상한(max_tokens)에 닿아 빈 답 → " + ("받은 생각을 앞채움으로 붙여 답으로 잇는다\n" if pf is not None
+                                                                   else "생각 끔 + 알림으로 같은 단계 다시\n"))
             if length_done and not empty_done:
                 comps.fire("length_retry", step, "length_empty", "retry", think_tokens=think_tokens,
                            completion_tokens=u0.get("completion_tokens"), recovered=not empty_length(resp))
@@ -768,6 +1019,7 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
         done = comp.observe(usage.get("prompt_tokens"))
         if done:
             rec.event("compact_effect", step=step, before_tokens=done["before_tokens"], after_tokens=done["after_tokens"])
+        acc.add(usage, tim)
         if tim:
             st["pred_n"] += tim.get("predicted_n") or 0
             st["pred_ms"] += tim.get("predicted_ms") or 0
@@ -817,13 +1069,22 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                             raise ValueError("인자가 객체가 아니다")
                     except Exception:
                         fixed = TR.repair_args(raw_args) if repair_on and choice.get("finish_reason") != "length" else None
+                        sv = (CO.salvage(name, tc["raw_arguments"]) if fixed is None and choice.get("finish_reason") == "length"
+                              and CO.salvage_on() else None)
+                        if sv is not None:   # 판 171: 잘린 write_file — 받은 데까지의 완성된 줄을 쓰고 이어 붙이게 한다
+                            fixed = sv["args"]
+                            tc["salvaged"] = sv["meta"]
+                            st["cut_toolcalls"] = st.get("cut_toolcalls", 0) + 1
+                            st["cut_salvaged"] = st.get("cut_salvaged", 0) + 1
+                            rec.event("toolcall_cut", step=step, name=name, chars=len(tc["raw_arguments"]), salvaged=sv["meta"])
                         if fixed is None:
                             raise
-                        args = fixed   # 깨진 인자 JSON 한 번 고침(가-2) — 잘린 인자는 고치지 않는다
-                        tc["args_repaired"] = True
-                        _broken(st, rec, step, "args_json", tc["raw_arguments"], name=name, repaired=True)
-                        st["toolcall_repaired"]["args_json"] = st["toolcall_repaired"].get("args_json", 0) + 1
-                        comps.fire("broken_toolcall", step, "args_json", "rewrite", repaired=True, how="json_repair")
+                        args = fixed   # 깨진 인자 JSON 한 번 고침(가-2) — 잘린 인자는 고치지 않는다(판 171: 잘린 write_file 은 살린 몫)
+                        if sv is None:
+                            tc["args_repaired"] = True
+                            _broken(st, rec, step, "args_json", tc["raw_arguments"], name=name, repaired=True)
+                            st["toolcall_repaired"]["args_json"] = st["toolcall_repaired"].get("args_json", 0) + 1
+                            comps.fire("broken_toolcall", step, "args_json", "rewrite", repaired=True, how="json_repair")
                 except Exception as e:
                     tc["parse_error"] = str(e)
                     st["parse_failures"] += 1
@@ -832,7 +1093,7 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                     if choice.get("finish_reason") == "length":   # 생성 상한에서 끊긴 툴콜: 끊겼다·나눠 써라(cutoff.py)
                         tc["cut"] = True
                         st["cut_toolcalls"] = st.get("cut_toolcalls", 0) + 1
-                        result, ok = CO.cut_note(profile, backend, name, tc["raw_arguments"]), False
+                        result, ok = CO.cut_note(profile, backend, name, tc["raw_arguments"], plang), False
                     else:
                         result, ok = f"인자 JSON 파싱 실패: {e}. 인자를 올바른 JSON 객체로 다시 호출하라.", False
                 else:
@@ -849,6 +1110,10 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                         rec.event("ask_check", step=step, tool=name)
                         comps.fire("ask_check", step, "first_change", "return_to_model", decision="hold", returned_to_model=True,
                                    tool=name)
+                    elif rx.rq["plan"] and name in tool_names and (rx_hold := rx.plan_hold(
+                            name, args, step, SC.changes(name, args, bd, getattr(env.shell, "cwd", None) if env.shell is not None else None))) is not None:
+                        result, ok = rx_hold, False   # 판 175: 첫 쓰기 · 셸 바꿈 앞 요구 목록 문(판 173)
+                        tc["req_hold"], tc["denied"] = True, "req_plan"
                     elif name not in tool_names:
                         result, ok = T.unknown_tool(name, tool_names), False
                     elif name == clarify.NAME:
@@ -891,7 +1156,11 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                                           else CG.RUN_DENY.format(path=cg))
                                 dsrc = "config" if denied else None
                         if not denied and cg is None:   # 작업 폴더 밖: 쓰기는 run 거부(chat 작업자는 물음), 읽기는 read_outside 대로
-                            denied, out_kind = _outside_check(bd, env, name, args, parent)
+                            auto: list = []
+                            denied, out_kind = _outside_check(bd, env, name, args, parent, auto)
+                            if auto:   # 판 170: 무인 실행 — 묻지 않고 쓰고, 어디에 썼는지 남긴다
+                                tc["outside_auto"] = auto
+                                UN.note_outside(env.solo, rec, step, name, auto)
                             if out_kind:
                                 tc["outside"] = out_kind
                             dsrc = out_kind and ("outside" if out_kind == "write" else "outside_read") if denied else None
@@ -907,12 +1176,22 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                                 and parent.get("ask") and verdict != "allow":
                             denied = parent["ask"](name, args)
                             dsrc = "user" if denied else None
+                        cap_held = None
+                        if not denied and acap.on and name == "run_shell":   # 판 177 C: 너무 긴 셸 명령은 파일로 두게 돌려준다
+                            cap_held, cinfo = acap.shell(str(args.get("command") or ""))
+                            if cinfo is not None:
+                                rec.event("arg_cap", step=step, **cinfo)
+                            if cap_held is not None:
+                                comps.fire("arg_cap", step, "big_arg", "return_to_model", tool=name, chars=cinfo["chars"])
                         if denied:
                             tc["denied"] = denied
                             st["denied"] += 1
                             if dsrc != "outside_read":
                                 comps.fire("write_denied", step, dsrc or "check", "block", reason=dsrc or "check", tool=name)
                             result, ok = f"행동 검사에서 거부됨: {denied}", False
+                        elif cap_held is not None:
+                            result, ok = cap_held, False
+                            tc["arg_cap"] = True
                         else:
                             t1 = time.monotonic()
                             n_log = len(env.search_log)
@@ -924,6 +1203,11 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                                            tool=name)
                             else:
                                 cps.before_write(name, args)
+                                cap_old = acap.before(name, args) if acap.on else None
+                                if un and name == "run_shell":   # 판 170: 무인 실행의 설치 명령은 돌리고 남긴다
+                                    got = UN.note_install(env.solo, rec, step, str(args.get("command") or ""))
+                                    if got:
+                                        tc["install"] = got
                                 ok, result = T.execute(env, name, args)
                                 comps.drain(env.component_notes, step, tool=name)
                                 cps.after_write(name, args, ok)
@@ -934,6 +1218,13 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                                         tc["edit_feedback"] = True
                                         bad = "오류 —" in fb
                                         comps.fire("edit_feedback", step, "syntax_error" if bad else "edit_ok", "nudge", syntax_error=bad)
+                                if acap.on:   # 판 177 C: 이미 쓴 파일을 거의 같게 통째 다시 쓰면 edit_file 알림
+                                    hint, cinfo = acap.after(name, args, ok, cap_old)
+                                    if hint is not None:
+                                        result += hint
+                                        tc["arg_cap_hint"] = True
+                                        rec.event("arg_cap", step=step, **cinfo)
+                                        comps.fire("arg_cap", step, "rewrite", "nudge", tool=name, same_pct=cinfo["same_pct"])
                                 post = hk.post(name, args, ok, result, step) if hk.has("PostToolUse") else None
                                 if post is not None:   # PostToolUse exit 2 → 까닭을 결과 뒤에 붙여 모델에
                                     tc["hook_note"] = True
@@ -948,6 +1239,7 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                             for entry in env.search_log[n_log:]:
                                 rec.event("web_search", step=step, **entry)
                 tc.setdefault("elapsed_s", 0.0)
+                result = rx.reduce(name, result, step, rc["id"])   # 판 175: 큰 셸 출력 줄이기(판 172, run 길 기본 끔)
                 _mark_call(st, tc, name, ok, result)   # 오류 유형·같은 호출 결과 해시(엔진 덧말을 붙이기 전 결과로)
                 if not ok:
                     sig = name + "\0" + tc["raw_arguments"]
@@ -969,6 +1261,8 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                     comps.fire("repeat_nudge", step, "same_call_result", "nudge",
                                sig=CM.sig_hash(name + "\0" + tc["raw_arguments"]), count=same, kind="same_result")
                     guard_stop = guard_stop or same >= G.STOP
+                if tc.get("salvaged"):   # 판 171: 잘린 쓰기를 살렸다 — 어디까지 썼는지와 이어 붙일 길
+                    result += "\n\n" + CO.salvage_note(profile, backend, tc["salvaged"], plang)
                 tc["ok"], tc["result"] = ok, result
                 if name == "run_shell":
                     st["shell_calls"] = st.get("shell_calls", 0) + 1
@@ -979,6 +1273,7 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                 step_ok = step_ok or ok
                 srec["tool_calls"].append(tc)
                 calls_log.append(tc)
+                rx.on_call(tc, step)
                 messages.append({"role": "tool", "tool_call_id": rc["id"], "name": name, "content": result})
             consecutive = 0 if step_ok else consecutive + 1
             if step_ok:
@@ -999,6 +1294,9 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                              "끝내지 못하면 손댄 파일을 시험이 통과하던 상태로 되돌리거나, 바꾼 것과 남은 일을 보고에 적어라.")
                 guard.notes += 1
                 comps.fire("steps_left_nudge", step, "steps_left", "nudge", left=G.STEPS_LEFT_NUDGE)
+            ln = rx.limit_note(step)   # 판 175: 상한 앞 알림(판 172, 무인)
+            if ln:
+                notes.append(ln)
             if any((rc.get("function") or {}).get("name") == "todo_write" for rc in raw_calls):
                 last_todo_step = step
             pend = SC.pending_todos(env.todos) if sc["todo_check"] else []
@@ -1046,6 +1344,20 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
             rec.event("garbled_output", step=step, finish_reason=choice.get("finish_reason"), chars=len(content),
                       bad=content.count("\ufffd"))
             srec["note"] = "모델 출력이 깨진 글 → 답으로 받지 않고 garbled_output 으로 끝"
+        elif choice.get("finish_reason") == "length" and content.strip():
+            # 판 169: 생성 상한에서 끊긴 글 답을 다 된 답(completed)으로 받지 않는다 — stop_reason = length(깨진 글은 위의 garbled_output)
+            stop_reason = "length"
+            final_output = content
+            rec.event("cut_answer", step=step, chars=len(content), max_tokens=CO.limit_of(profile, backend))
+            srec["note"] = f"답이 생성 상한(max_tokens {CO.limit_of(profile, backend)})에서 끊김 → length 로 끝"
+        elif not force_final and not force_format and (gate := rx.final_gate(content, step, calls_log)) is not None:
+            # 판 175: 끝내기 앞 확인(판 171) · 엔진 시험(판 172) · 요구별 근거(판 173) — 되돌려 보낸다
+            messages.append({"role": "assistant", "content": content})
+            messages.append({"role": "user", "content": gate[1]})
+            srec["note"] = {"req": "요구별 근거 없이 끝냄 → 근거 없는 요구를 짚어 되돌림",
+                            "ask": "사람에게 묻고 끝냄 → 스스로 정해 이어 가게 되돌림",
+                            "verify": "실행으로 확인한 근거 없이 끝냄 → 확인하게 되돌림",
+                            "test": "엔진이 돌린 시험이 실패 → 출력을 돌려주고 다시"}[gate[0]]
         else:
             # 최종 답
             messages.append({"role": "assistant", "content": content, **({"anthropic_content": msg["anthropic_content"]} if msg.get("anthropic_content") else {}),
@@ -1120,7 +1432,7 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                 messages.append({"role": "user", "content": lang_bad})
                 comps.fire("lang_retry", step, "not_korean", "retry",
                            detected="fields" if profile.language_fields and profile.output_format == "json" else "content",
-                           hangul=round(hangul_ratio(content), 3), retry_n=st["language_retries"])
+                           hangul=round(hangul_ratio(content), 3), hanja=RS.hanja_count(content), retry_n=st["language_retries"])
                 srec["note"] = "보고 언어가 한국어가 아님 → 한국어로 다시 요청"
             elif profile.output_format == "json":
                 try:
@@ -1145,10 +1457,11 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                 final_output = content
                 stop_reason = "completed"
 
+        acc.calls([tc.get("name") for tc in srec.get("tool_calls") or []])
         rec.event("step", step=step, request=req_summary, new_messages=messages[n_before:], response=srec,
                   consecutive_errors=consecutive)
         rec.md_step(step, srec)
-        if stop_reason in ("completed", "asked", "length_empty", "empty_answer", "garbled_output"):
+        if stop_reason in ("completed", "asked", "length_empty", "length", "empty_answer", "garbled_output"):
             break
         trig = ("consecutive_errors" if consecutive >= profile.max_consecutive_errors
                 else "repeated_failure" if repeat_stop else None)
@@ -1188,6 +1501,7 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                        clipped=c.get("clipped"), chars_before=c.get("chars_before"), chars_after=c.get("chars_after"))
             rec.md(f"> 문맥 압축: 메시지 {c['from']}~{c['to'] - 1} 중 {c['clipped']}개 줄임"
                    f"({c['chars_before']}자 → {c['chars_after']}자, 프롬프트 {c['before_tokens']} tok 에서)\n")
+            rx.after_compact(messages, step)   # 판 175: 진행 노트(판 172, 무인)
 
     comps.fire("stop_decision", st["steps"], "run_end", "stop", final_reason=stop_reason, last_component=comps.last,
                steps=st["steps"])
@@ -1248,8 +1562,11 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
     if profile.verify_command and verify is None:
         verify = run_verify("final")   # 되돌렸으면 되돌린 뒤 모습으로 다시 잰다
 
+    solo_file = UN.write_file(rec.dir, env.solo) if un and not parent else None   # 판 170.1: output.md 가 아니라 solo.md(있을 때만)
     summary = {
         **{k: meta[k] for k in ("engine_version", "engine_git", "profile", "output_format", "started")},
+        **({"unattended": True, "solo": UN.summary(env.solo)} if un and not parent else {}),
+        **({"solo_file": solo_file} if solo_file else {}),
         "backend": backend.name, "model": backend.model, "precision": backend.precision,
         "stop_reason": stop_reason, "steps": st["steps"], "elapsed_s": time.monotonic() - t_start,
         "model_time_s": st["model_time_s"], "tool_calls": st["tool_calls"], "tool_errors": st["tool_errors"],
@@ -1270,6 +1587,10 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
         **({"length_empty_retries": st["length_empty_retries"]} if st.get("length_empty_retries") else {}),
         **({"empty_stop_retries": st["empty_stop_retries"]} if st.get("empty_stop_retries") else {}),
         **({"garbled_outputs": st["garbled_outputs"]} if st.get("garbled_outputs") else {}),
+        **{k: st[k] for k in ("think_repeat_cuts", "think_repeat_ended_on", "think_repeat_ended_off", "think_continues", "cut_salvaged")
+           if st.get(k)},   # 판 169: 되풀이 끊개 단계
+        **rx.close(st["steps"], calls_log),
+        **({"arg_cap": acap.summary()} if acap.on else {}),   # 판 177 C   # 판 175: 확인 · 2단계 · 요구 고리 · 생각 예산 셈(켠 것만)
         **({"review": {**review, "steps_after": (st["steps"] - review["at_step"]) if review.get("ran") else None,
                        "files_changed_after": len(review_paths) if review.get("ran") else None}}
            if sc["review_on_stop"] else {}),
@@ -1306,11 +1627,15 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
         "web_fetches": env.fetch_log,
         "shell": shell_end,
         "web_result_urls": sorted({u for e in env.search_log for u in e["urls"]}),  # 나중 web_fetch 허용 목록
-        "completion_tokens": st["completion_tokens"], "prompt_tokens_total": st["prompt_tokens_total"],
+        "completion_tokens": st["completion_tokens"], "prompt_tokens_total": acc.prompt_tokens,   # 판 169: 보낸 요청 전부(걸음 · 다시 보냄 · 되짚기) — runstat 과 같은 셈
         **({"backend_retries": st["backend_retries"]} if st.get("backend_retries") else {}),
         **({"anthropic_usage": st["anthropic_usage"], "cost_usd": st["anthropic_usage"]["cost_usd"]} if st.get("anthropic_usage") else {}),
         **({"cost_usd": st["cost_usd"]} if st.get("cost_usd") and not st.get("anthropic_usage") else {}),
         "last_prompt_tokens": st["last_prompt_tokens"],
+        **acc.fields(), "hanja_leak": RS.hanja_count(final_output),
+        **({"hanja_guard": hguard.state()} if hguard.mode != "off" else {}),   # 판 169: 측정 칸(재시도는 그대로, 세기만)
+        **({"think_warning": think_warn} if think_warn else {}),   # 판 169: 백엔드가 생각을 끔 — 등급 생각 칸 무시됨
+        "max_tokens": max_tokens_label(profile, backend),   # 판 169: 걸음당 생성 상한(값(프로필|표|기본))
         "gen_tok_per_s": (st["pred_n"] / (st["pred_ms"] / 1000)) if st["pred_ms"] else None,
         "prompt_tok_per_s": (st["prompt_n"] / (st["prompt_ms"] / 1000)) if st["prompt_ms"] else None,
         # 서버 timings가 없는 백엔드(vLLM 등)용: 생성 토큰 합 / 모델 호출 시간 합(프롬프트 처리 포함, 낮게 나온다)

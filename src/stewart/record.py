@@ -1,4 +1,4 @@
-"""실행 기록: runs/<시각>-<프로필>/events.jsonl, transcript.md, summary.json, output.*"""
+"""실행 기록: runs/<시각>-<프로필>/events.jsonl, transcript.md, summary.json, output.*, solo.md(사람 없는 실행이 혼자 정한 것이 있을 때, 판 170.1)"""
 
 from __future__ import annotations
 
@@ -96,7 +96,11 @@ class Recorder:
             ("툴콜 실패(도구 오류)", s["tool_errors"]), ("툴콜 파싱 실패", s["parse_failures"]),
             ("출력 형식 실패", s["format_failures"]), ("반복 실패 경고", s.get("repeat_nudges", 0)),
             ("한국어 재요청", s.get("language_retries", 0)),
-("생성 토큰 합", s["completion_tokens"]),
+            ("최종 답 한자 수", s.get("hanja_leak", 0)),
+            ("생성 토큰 합", s["completion_tokens"]),
+            ("입력 토큰 합", s.get("prompt_tokens_total", 0)),
+            ("프롬프트 처리 시간 합", f"{s.get('prompt_ms_total') or 0:.0f}ms"),
+            ("캐시 재사용 합", s.get("cache_n_total", 0)),
             ("프롬프트 토큰(마지막 단계)", s["last_prompt_tokens"]),
             ("평균 생성 속도", f"{s['gen_tok_per_s']:.1f} tok/s" if s["gen_tok_per_s"] else "-"),
             ("평균 프롬프트 처리 속도", f"{s['prompt_tok_per_s']:.1f} tok/s" if s["prompt_tok_per_s"] else "-"),
@@ -108,6 +112,12 @@ class Recorder:
             self.md(f"검증 출력:\n\n```\n{_short(s['verify']['output'], 3000)}\n```\n")
         if final_output is not None:
             self.md(f"## 최종 출력\n\n```\n{_short(final_output, 6000)}\n```\n")
+        if s.get("solo_file"):   # 판 170.1: 사람 없는 실행이 혼자 정한 것(설치 · 밖 쓰기) — 따로 된 파일을 잇는다
+            try:
+                body = (self.dir / s["solo_file"]).read_text(encoding="utf-8")
+            except OSError:
+                body = ""
+            self.md(f"## 혼자 정한 것 → [{s['solo_file']}]({s['solo_file']})\n\n" + "\n".join(body.splitlines()[2:]) + "\n")
         (self.dir / "transcript.md").write_text("\n".join(self._md), encoding="utf-8")
         self._ev.close()
 

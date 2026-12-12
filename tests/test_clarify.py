@@ -1,4 +1,4 @@
-"""되묻기(ask_user): run 은 질문을 최종 출력으로 두고 asked 로 끝, chat 은 질문을 보이고 차례 끝. 정리·media 프로필엔 없음."""
+"""되묻기(ask_user, 판 170 부터 run 은 STEWART_UNATTENDED=0 일 때만): run 은 질문을 최종 출력으로 두고 asked 로 끝, chat 은 질문을 보이고 차례 끝. 정리·media 프로필엔 없음."""
 
 import json
 import tempfile
@@ -21,6 +21,9 @@ class TClarify(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         (self.tmp / "a.py").write_text("x = 1\n")
         self.bk = Backend("fake", "http://x/v1", "m", "q", 4096)
+        e = mock.patch.dict("os.environ", {"STEWART_UNATTENDED": "0"})   # 판 170: run 의 되묻기는 무인 실행을 끈 길에서 본다
+        e.start()
+        self.addCleanup(e.stop)
 
     def prof(self, tools=("*",), **kw):
         return Profile(name="code", path=self.tmp / "p.toml", system="s", tools=list(tools), workdir=self.tmp, max_steps=10, **kw)

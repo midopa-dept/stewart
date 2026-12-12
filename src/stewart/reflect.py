@@ -19,6 +19,12 @@ from .cutoff import garbled
 
 ENV = "STEWART_REFLECT"
 ENV_MAX = "STEWART_REFLECT_MAX"
+ENV_PROMPT = "STEWART_REFLECT_PROMPT"   # SW-52(12-12): 0 이면 chat 되짚기에서 모델 호출 · user 말 둘(CHAT_PROMPT · CHAT_GO)을 뺀다. 기본 켬
+
+
+def prompt_on(env=None) -> bool:
+    v = str((os.environ if env is None else env).get(ENV_PROMPT, "")).strip().lower()
+    return v not in ("0", "off", "false", "no")
 DEFAULT_MAX = 1            # run(평가) 실행당
 CHAT_MAX = 2               # chat·허브 차례당(U2-8 실사용: 스스로 되짚는 횟수 상한, 기본 2)
 DEFAULT_MAX_TOKENS = 1200
@@ -194,6 +200,7 @@ def call(chat_fn, backend, messages: list[dict], kw: dict, max_tokens: int) -> d
     bad = garbled(content)   # 판 131: 깨진 글은 답으로 받지 않는다(문맥·답 파일에 넣지 않게 내용은 비운다)
     err = "깨진 글" if bad else None if content else "빈 답"
     return {"ok": err is None, "content": "" if bad else content, "usage": resp.get("usage") or {}, "elapsed_s": dt,
+            **({"timings": resp["timings"]} if resp.get("timings") else {}),   # 판 169: 측정 칸(runstat side)
             "finish_reason": choice.get("finish_reason"), "dropped_tool_calls": len(msg.get("tool_calls") or []),
             "error": err, **({"garbled_chars": len(content)} if bad else {})}
 

@@ -135,6 +135,79 @@ def safe_messages(messages) -> list:
     return messages if out is None else out
 
 
+# ── 판 169: 슬롯 고정(llama.cpp -np N) — 메인과 작업자가 한 서버를 쓸 때 서로의 접두 캐시를 덮지 않게 ──
+# 자리(role)는 실(thread) 문맥으로 안다: 작업자를 돌리는 곳이 as_worker() 안에서 돌린다. 허브 작업자 프로세스는 set_process_role("worker").
+import contextlib
+import contextvars
+
+SLOTS = {"main": 0, "worker": 1}
+_ROLE = contextvars.ContextVar("stewart_slot_role", default=None)
+_PROCESS_ROLE = "main"
+
+
+def set_process_role(role: str) -> None:
+    global _PROCESS_ROLE
+    _PROCESS_ROLE = role if role in SLOTS else "main"
+
+
+def slot_role() -> str:
+    return _ROLE.get() or _PROCESS_ROLE
+
+
+@contextlib.contextmanager
+def as_worker():
+    tok = _ROLE.set("worker")
+    try:
+        yield
+    finally:
+        _ROLE.reset(tok)
+
+
+def slot_pin_on(backend) -> bool:
+    env = os.environ.get("STEWART_SLOT_PIN")
+    if env in ("0", "1"):
+        return env == "1"
+    return bool(getattr(backend, "slot_pin", False))
+
+
+def slot_fields(backend) -> dict:
+    """요청 몸에 실을 슬롯 칸(꺼져 있으면 빈 dict)."""
+    if getattr(backend, "kind", "openai") != "openai" or not slot_pin_on(backend):
+        return {}
+    return {"id_slot": SLOTS[slot_role()], "cache_prompt": True}
+
+
+# ── 판 169: 기본 생성 상한 — 표(params)·프로필에 max_tokens 가 없으면 요청 몸에 문맥의 1/4 과 8192 중 작은 값 ──
+# (없으면 서버가 문맥 끝까지 생성할 수 있다: 한 걸음 21,880 토큰 폭주를 보았다.) 표·프로필 값이 늘 이긴다.
+DEFAULT_MAX_TOKENS = 8192
+
+
+def default_max_tokens(backend) -> int:
+    """OpenAI 꼴 요청 몸의 기본 상한. Messages API(kind=anthropic)는 그 모듈의 기본값(늘 싣는다)."""
+    if getattr(backend, "kind", "openai") == "anthropic":
+        from .anthropic_backend import DEFAULT_MAX_TOKENS as AB_DEFAULT
+        return AB_DEFAULT
+    ctx = int(getattr(backend, "max_context", 0) or 0)
+    return max(1, min(DEFAULT_MAX_TOKENS, ctx // 4)) if ctx > 0 else DEFAULT_MAX_TOKENS
+
+
+def max_tokens_info(profile, backend) -> tuple[int, str]:
+    """(값, 출처) — 출처: 프로필 · 표(backends params) · 기본."""
+    v = getattr(profile, "max_tokens", None) if profile is not None else None
+    if v:
+        return int(v), "프로필"
+    p = getattr(backend, "params", None) or {}
+    v = p.get("max_tokens") or p.get("max_completion_tokens")
+    if v:
+        return int(v), "표"
+    return default_max_tokens(backend), "기본"
+
+
+def max_tokens_label(profile, backend) -> str:
+    v, src = max_tokens_info(profile, backend)
+    return f"{v}({src})"
+
+
 def _body(backend: Backend, messages, tools=None, response_format=None, **extra) -> dict:
     from .images import expand
     body: dict = {"model": backend.model, "messages": expand(safe_messages(messages), backend.vision, getattr(backend, "max_images", 0)),
@@ -145,7 +218,14 @@ def _body(backend: Backend, messages, tools=None, response_format=None, **extra)
         body.setdefault("tool_choice", "auto")
     if response_format:
         body["response_format"] = response_format
+    body.update(slot_fields(backend))
+    ban = extra.pop("_ban_tokens", None)   # 판 169: 한자 지킴이(hanja.py) — 샘플링 키와 따로, logit_bias 에 합친다
     body.update(extra)
+    if "max_tokens" not in body and "max_completion_tokens" not in body:   # 판 169: 상한 없는 요청을 보내지 않는다
+        body["max_tokens"] = default_max_tokens(backend)
+    if ban:
+        from .hanja import merge_bias
+        merge_bias(body, ban)
     if getattr(backend, "adapters", None):   # LoRA 어댑터 고르기(판 96)
         a = backend.active_adapter()
         if backend.adapter_style == "model":
@@ -588,7 +668,7 @@ def _send_once(backend: Backend, body: dict, overrides: dict | None):
         return _open(backend, "/chat/completions", body, backend.timeout_s)
     except BackendError as e:
         text = e.body or ""
-        bad = [k for k in (overrides or {}) if k in SAMPLING_KEYS + ("reasoning_effort", "thinking_token_budget") and k in body and k in text]
+        bad = [k for k in (overrides or {}) if k in SAMPLING_KEYS + ("reasoning_effort", "thinking_token_budget", "seed") and k in body and k in text]   # seed: 판 169 되풀이 되묻기
         ctk = (overrides or {}).get("chat_template_kwargs")
         if isinstance(ctk, dict) and "reasoning_effort" in ctk and "reasoning_effort" in text \
                 and "reasoning_effort" in (body.get("chat_template_kwargs") or {}):

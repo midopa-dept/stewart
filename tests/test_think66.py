@@ -1,5 +1,6 @@
 """생각 글 기록(reasoning·reasoning_content 둘 다)과 잘린 단계 되풀이 지표."""
 
+import os
 import json
 import tempfile
 import unittest
@@ -96,7 +97,7 @@ class TLengthRetry(unittest.TestCase):
 
     def test_not_retried_when_content_or_tool(self):
         s, m, _, _ = self.go([resp("잘린 답이지만 글이 있다", "x", finish="length")])
-        self.assertEqual((s["stop_reason"], m.call_count), ("completed", 1))           # 글이 있으면 그대로(전과 같음)
+        self.assertEqual((s["stop_reason"], m.call_count, s["success"]), ("length", 1, False))   # 글이 있으면 다시 보내지 않는다 — 판 169: 끊긴 답은 length(completed 아님)
         (self.tmp / "a.txt").write_text("hi")
         call = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [
             {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "a.txt"}'}}]},
@@ -122,3 +123,18 @@ class TLengthRetry(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# 판 171: 이 묶음은 판 169–170 길(끊은 · 빈 생각을 버리고 생각 끄고 다시)을 본다 — 새 길(생각 잇기)은 test_u171_long_run
+_KEEP_OFF = None
+
+
+def setUpModule():
+    global _KEEP_OFF
+    from unittest import mock as _mock
+    _KEEP_OFF = _mock.patch.dict(os.environ, {"STEWART_KEEP_THOUGHT": "0", "STEWART_AUTO_GATE": "0"})
+    _KEEP_OFF.start()
+
+
+def tearDownModule():
+    _KEEP_OFF.stop()

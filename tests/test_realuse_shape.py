@@ -165,7 +165,8 @@ fetch = true
     # Windows: ~ 는 USERPROFILE 로 풀리므로 그것도 시험 자리로. 하위 허브는 런처처럼 UTF-8 모드(PYTHONUTF8=1)로 — 아니면 기록이 지역 인코딩으로 쓰인다.
     keep = {k: v for k, v in os.environ.items() if not k.startswith("STEWART_") and not k.startswith("XDG_") and k not in ("HOME", "USERPROFILE")}
     return {**keep, "HOME": str(home), "USERPROFILE": str(home), "STEWART_CLOUD_API_KEY": "", "PYTHONPATH": str(ROOT / "src"),
-            "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
+            "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1",
+            **({"STEWART_UNATTENDED": os.environ["STEWART_UNATTENDED"]} if "STEWART_UNATTENDED" in os.environ else {})}   # 판 170: 시험 꼴이 끈 무인 실행을 하위 프로세스에도
 
 
 def free_port() -> int:
@@ -325,6 +326,16 @@ def is_worker(body: dict) -> bool:
 
 class TWorkerPath(unittest.TestCase):
     """판 138: `chat --once --worker` 가 허브가 띄운 작업자와 같은 설정(지시문·도구·문맥 창·생각)으로 도는지 — 요청 본문 대조."""
+    @classmethod
+    def setUpClass(cls):   # 판 170: --once --worker 가 허브 작업자와 같은 바이트는 무인 실행을 끈 길(STEWART_UNATTENDED=0)에서 본다 — 켠 길은 test_u170_unattended
+        from unittest import mock as _m
+        cls._un = _m.patch.dict(os.environ, {"STEWART_UNATTENDED": "0"})
+        cls._un.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._un.stop()
+
 
     TASK = "README.md 를 읽고 첫 줄을 그대로 적어라"
     TOOLS = ["read_file", "write_file"]

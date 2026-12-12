@@ -72,6 +72,16 @@ class Base(unittest.TestCase):
 
 
 class THubForms(Base):
+    @classmethod
+    def setUpClass(cls):   # 판 170: --once --hub-main 이 허브와 같은 꼴은 무인 실행을 끈 길(STEWART_UNATTENDED=0)에서 본다 — 켠 길은 test_u170_unattended
+        from unittest import mock as _m
+        cls._un = _m.patch.dict(os.environ, {"STEWART_UNATTENDED": "0"})
+        cls._un.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._un.stop()
+
     table = MODERATO
 
     def test_hub_forms_and_cli(self):

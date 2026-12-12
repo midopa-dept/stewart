@@ -19,6 +19,19 @@
 - 판 159: 생각 되풀이 끊개(기본 끔) — 등급 칸 think_repeat_cut = N 또는 STEWART_THINK_REPEAT_CUT=N(환경이 이긴다, 0 = 끔).
   스트리밍으로 받는 생각에서 같은 문단(공백을 접고 소문자로 맞춘 문단의 해시)이 N번 나오면 그 걸음을 끊고 생각 끔으로 한 번 다시 묻는다.
   짧은 문단(REPEAT_MIN_CHARS 자 미만)은 세지 않는다. 스트리밍이 아닌 요청에는 걸리지 않는다.
+- 판 169: 가까운 되풀이(rule = near) — 조금씩 바뀌며 도는 되풀이도 같은 끊개로 끊는다(STEWART_THINK_REPEAT_NEAR=0 이면 같은 문단만).
+  문단을 더 접고(소문자 · 숫자는 0 하나로 · 문장부호 지움 · 공백 접기) 글자 4-gram 묶음의 자카드 비슷함이 NEAR_SIM 이상이면 같은 무리로 본다.
+  최근 NEAR_WINDOW 문단 안에서 한 무리가 N번이면 끊는다. 짧은 문단(NEAR_MIN_CHARS 미만)은 세지 않는다(짧은 확인 말은 흔히 되풀이된다).
+  새 파일 이름 · 식별자(점 · 빗금 · 밑줄이 든 낱말)를 들고 온 문단은 진전으로 보고 세지 않는다(a.py → b.py → c.py 를 차례로 보는 생각).
+  빈 줄 없이 이어지는 긴 생각은 LONG_UNIT 자를 넘으면 문장 끝에서 잘라 한 문단으로 센다.
+  끊은 정보의 rule 칸: exact(같은 문단 — 전과 같음) | near.
+- 판 169: 끊은 뒤 되묻기는 단계로 — (1) 같은 걸음을 생각 켠 채 다시(끊은 생각은 맥락에 넣지 않는다, 알림 글도 없다 —
+  presence_penalty 를 think_repeat_penalty 만큼 올리고 seed 를 바꾼다), 이것을 think_repeat_retry 번(기본 1)까지,
+  (2) 그래도 끊기면 생각 끔 + 알림으로(판 159 의 길). 등급 칸 think_repeat_retry(0 = 바로 생각 끔) · think_repeat_penalty(0–2, 기본 0.3),
+  환경 STEWART_THINK_REPEAT_RETRY · STEWART_THINK_REPEAT_PENALTY 가 이긴다. 끊을 때마다 think_repeat_cut 사건(stage · next),
+  걸음이 끝나면 think_repeat_done(cuts · ended = think_on | think_off).
+- 판 183: STEWART_THINK_TEMPERATURE = 0 < t ≤ 2 — 생각 켬 요청의 temperature 만 바꾼다(묶음의 다른 칸 · 생각 끔 요청은 그대로).
+  P-* 표의 묶음은 0.6, 모델 카드(생각 켬)는 1.0. 잘못된 값은 무시하고 기록한다.
 """
 
 from __future__ import annotations
@@ -32,7 +45,12 @@ ENV_MAX_FIRST, ENV_EFFORT, ENV_EFFORT_AT = "STEWART_THINK_MAX_TOKENS_FIRST", "ST
 # 생각 켬 요청에만 싣는다. 서버가 모른다고 400 이면 빼고 다시 보낸다(backend.dropped_params).
 ENV_BUDGET = "STEWART_THINKING_TOKEN_BUDGET"
 ENV_REPEAT = "STEWART_THINK_REPEAT_CUT"   # 판 159: 생각 되풀이 끊개 문턱(기본 끔)
+ENV_TEMP = "STEWART_THINK_TEMPERATURE"   # 판 183: 생각 켬 요청의 temperature 만(없음 = 묶음 값 그대로, 0 < t ≤ 2)
 REPEAT_MIN_CHARS = 24                     # 이보다 짧은 문단은 세지 않는다("잠깐." 같은 짧은 말은 흔히 되풀이된다)
+ENV_REPEAT_NEAR = "STEWART_THINK_REPEAT_NEAR"   # 판 169: 0 이면 가까운 되풀이는 세지 않는다(같은 문단만)
+NEAR_MIN_CHARS, NEAR_SIM, NEAR_WINDOW, NEAR_GRAM, LONG_UNIT = 60, 0.6, 40, 4, 1500
+ENV_REPEAT_RETRY, ENV_REPEAT_PENALTY = "STEWART_THINK_REPEAT_RETRY", "STEWART_THINK_REPEAT_PENALTY"   # 판 169: 단계 되묻기
+REPEAT_RETRY, REPEAT_PENALTY, PENALTY_MAX = 1, 0.3, 2.0
 EFFORT_RX = r"^[a-z]{2,12}$"
 PRESETS: dict[str, dict] = {
     # Qwen3 계열 모델 카드의 생각 모드 권장값 + 되풀이를 줄이는 presence_penalty
@@ -126,6 +144,39 @@ def settings(profile, env=None) -> dict:
             repeat, src["repeat_cut"] = int(v), "env"
         else:
             bad.append(ENV_REPEAT)
+    retry, penalty = REPEAT_RETRY, REPEAT_PENALTY
+    tv = tt.get("think_repeat_retry")
+    if isinstance(tv, int) and not isinstance(tv, bool) and 0 <= tv <= 5:
+        retry, src["repeat_retry"] = tv, "tier"
+    elif tv is not None:
+        bad.append("think_repeat_retry")
+    tv = tt.get("think_repeat_penalty")
+    if isinstance(tv, (int, float)) and not isinstance(tv, bool) and 0 <= tv <= PENALTY_MAX:
+        penalty, src["repeat_penalty"] = float(tv), "tier"
+    elif tv is not None:
+        bad.append("think_repeat_penalty")
+    v = env.get(ENV_REPEAT_RETRY)
+    if v is not None:
+        if v.strip().isdigit() and int(v) <= 5:
+            retry, src["repeat_retry"] = int(v), "env"
+        else:
+            bad.append(ENV_REPEAT_RETRY)
+    v = env.get(ENV_REPEAT_PENALTY)
+    if v is not None:
+        try:
+            f = float(v)
+            if not 0 <= f <= PENALTY_MAX:
+                raise ValueError
+            penalty, src["repeat_penalty"] = f, "env"
+        except ValueError:
+            bad.append(ENV_REPEAT_PENALTY)
+    near = True
+    v = env.get(ENV_REPEAT_NEAR)
+    if v is not None:
+        if v.strip() in ("0", "1"):
+            near = v.strip() == "1"
+        else:
+            bad.append(ENV_REPEAT_NEAR)
     v = env.get(ENV_EFFORT_AT)
     if v is not None:
         if v.strip() in ("body", "template"):
@@ -134,6 +185,15 @@ def settings(profile, env=None) -> dict:
             bad.append(ENV_EFFORT_AT)
     out = {"max_tokens": mx, "sampling": samp, "params": dict(params) if params is not None else (dict(PRESETS[samp]) if samp else {}),
            "source": src, "ignored": bad}
+    v = env.get(ENV_TEMP)
+    if v is not None and v.strip():   # 판 183: top_p · top_k · presence 등 다른 칸은 그대로
+        try:
+            t = float(v)
+            if not 0 < t <= 2:
+                raise ValueError
+            out["params"]["temperature"], src["temperature"] = t, "env"
+        except ValueError:
+            bad.append(ENV_TEMP)
     skipped = ((getattr(profile, "raw", None) or {}).get("tier") or {}).get("effort_default_skipped")
     if skipped and src.get("effort") is None:   # 판 132: 등급 기본 생각 깊이를 싣지 못한 까닭(환경 값이 있으면 뜻 없다)
         out["effort_note"] = skipped
@@ -145,7 +205,19 @@ def settings(profile, env=None) -> dict:
         out["budget"] = budget
     if repeat:
         out["repeat_cut"] = repeat
+        if not near:
+            out["repeat_near"] = False
+        out["repeat_retry"], out["repeat_penalty"] = retry, penalty
     return out
+
+
+def repeat_retry_overrides(s: dict, backend, kw: dict, attempt: int) -> dict:
+    """판 169: 되풀이로 끊은 뒤 생각 켠 채 다시 물을 때 덧씌울 샘플링 — 방금 보낸 요청(kw, 앞 단계 덧씌움 포함)의 presence_penalty 에
+    벌점을 한 번 더하고(단계마다 쌓인다: 1단계 +벌점, 2단계 +2×벌점) seed 를 바꾼다. attempt 는 기록용."""
+    import random
+    base = (kw.get("overrides") or {}).get("presence_penalty", (getattr(backend, "params", None) or {}).get("presence_penalty", 0)) or 0
+    p = min(PENALTY_MAX, float(base) + s.get("repeat_penalty", REPEAT_PENALTY))
+    return {"presence_penalty": round(p, 3), "seed": random.randrange(1, 2 ** 31)}
 
 
 class ThinkRepeat(Exception):
@@ -160,12 +232,38 @@ def norm_para(p: str) -> str:
     return " ".join(p.split()).lower()
 
 
-class RepeatWatch:
-    """판 159: 생각 조각을 받아 끝난 문단(빈 줄로 닫힌)마다 정규화 해시를 센다. 한 문단이 at 번째로 나오면 그 정보를 돌려준다."""
+def near_norm(p: str) -> str:
+    """판 169: 가까운 되풀이용으로 더 접은 문단 — 소문자, 숫자는 0 하나로, 문장부호 지움, 공백 접기."""
+    import re
+    p = re.sub(r"\d+", "0", p.lower())
+    p = re.sub(r"[^\w\s]|_", " ", p)
+    return " ".join(p.split())
 
-    def __init__(self, at: int, min_chars: int = REPEAT_MIN_CHARS):
-        self.at, self.min_chars = at, min_chars
+
+def shingles(n: str, k: int = NEAR_GRAM) -> frozenset:
+    s = n.replace(" ", "")
+    return frozenset(s[i:i + k] for i in range(max(1, len(s) - k + 1)))
+
+
+def jaccard(a, b) -> float:
+    return len(a & b) / len(a | b) if (a or b) else 0.0
+
+
+def idents(p: str) -> set:
+    """파일 이름 · 식별자 꼴 낱말(글자가 있고 점 · 빗금 · 밑줄이 든 것) — 숫자는 접는다(번호만 바뀐 것은 새 것이 아니다)."""
+    import re
+    words = (w.strip("./-") for w in re.findall(r"[\w./-]*[A-Za-z가-힣][\w./-]*", p))   # 문장 끝 마침표는 떼고
+    return {re.sub(r"\d+", "0", w.lower()) for w in words if re.search(r"[./_]", w) and len(w) >= 3}
+
+
+class RepeatWatch:
+    """판 159: 생각 조각을 받아 끝난 문단(빈 줄로 닫힌)마다 정규화 해시를 센다. 한 문단이 at 번째로 나오면 그 정보를 돌려준다.
+    판 169: near = True 면 가까운 되풀이(조금씩 바뀌는 문단의 무리)도 센다(rule = near)."""
+
+    def __init__(self, at: int, min_chars: int = REPEAT_MIN_CHARS, near: bool = True):
+        self.at, self.min_chars, self.near = at, min_chars, near
         self.buf, self.counts, self.chars, self.paras = "", {}, 0, 0
+        self.groups: list[dict] = []   # 가까운 무리: rep(4-gram 묶음) · n · last(마지막 문단 번호) · ids · text · hash
 
     def cut(self, text: str, think: str) -> None:
         """chat_stream 의 on_delta 꼴. 되풀이에 닿으면 ThinkRepeat 를 던진다(연결은 chat_stream 이 닫는다)."""
@@ -181,26 +279,99 @@ class RepeatWatch:
             self.cut(text, think)
         return on_delta
 
+    def _split_long(self) -> list[str]:
+        """빈 줄 없이 LONG_UNIT 자를 넘은 꼬리를 문장 끝(또는 줄 끝)에서 잘라 닫는다."""
+        import re
+        out = []
+        while len(self.buf) > LONG_UNIT:
+            ends = [m.end() for m in re.finditer(r"[.?!。]\s|\n", self.buf[:LONG_UNIT]) if m.end() >= LONG_UNIT // 2]
+            k = ends[-1] if ends else LONG_UNIT
+            out.append(self.buf[:k])
+            self.buf = self.buf[k:]
+        return out
+
     def feed(self, piece: str) -> dict | None:
-        import hashlib
         import re
         self.chars += len(piece)
         self.buf += piece
-        if "\n" not in piece:   # 새로 닫히는 문단은 새 조각 안의 줄바꿈으로 끝난다
+        if "\n" not in piece and len(self.buf) <= LONG_UNIT:   # 새로 닫히는 문단은 새 조각 안의 줄바꿈으로 끝난다
             return None
         parts = re.split(r"\n[ \t]*\n", self.buf)
         self.buf = parts.pop()   # 아직 닫히지 않은 꼬리
+        parts += self._split_long()
         for p in parts:
-            n = norm_para(p)
-            if len(n) < self.min_chars:
-                continue
-            self.paras += 1
-            h = hashlib.sha256(n.encode("utf-8", "replace")).hexdigest()[:12]
-            c = self.counts[h] = self.counts.get(h, 0) + 1
-            if c >= self.at:
-                return {"count": c, "at": self.at, "para_hash": h, "paragraph": n[:400], "think_chars": self.chars,
-                        "paragraphs": self.paras, "distinct": len(self.counts)}
+            hit = self._one(p)
+            if hit:
+                return hit
         return None
+
+    def _one(self, p: str) -> dict | None:
+        import hashlib
+        n = norm_para(p)
+        if len(n) < self.min_chars:
+            return None
+        self.paras += 1
+        h = hashlib.sha256(n.encode("utf-8", "replace")).hexdigest()[:12]
+        c = self.counts[h] = self.counts.get(h, 0) + 1
+        if c >= self.at:
+            return {"rule": "exact", "count": c, "at": self.at, "para_hash": h, "paragraph": n[:400], "think_chars": self.chars,
+                    "paragraphs": self.paras, "distinct": len(self.counts)}
+        return self._near(p, h) if self.near else None
+
+    def _near(self, p: str, h: str) -> dict | None:
+        nn = near_norm(p)
+        if len(nn) < NEAR_MIN_CHARS:
+            return None
+        sh, ids = shingles(nn), idents(p)
+        live = [g for g in self.groups if self.paras - g["last"] < NEAR_WINDOW]
+        best, sim = None, 0.0
+        for g in live:
+            s = jaccard(sh, g["rep"])
+            if s > sim:
+                best, sim = g, s
+        if best is None or sim < NEAR_SIM:
+            self.groups = live + [{"rep": sh, "n": 1, "last": self.paras, "ids": set(ids), "text": nn, "hash": h}]
+            return None
+        self.groups = live
+        best["last"] = self.paras
+        new = ids - best["ids"]
+        if new:   # 새 파일 이름 · 식별자를 들고 왔다 — 진전으로 보고 세지 않는다
+            best["ids"] |= new
+            return None
+        best["n"] += 1
+        if best["n"] >= self.at:
+            return {"rule": "near", "count": best["n"], "at": self.at, "para_hash": best["hash"], "paragraph": best["text"][:400],
+                    "similarity": round(sim, 3), "think_chars": self.chars, "paragraphs": self.paras, "distinct": len(self.counts)}
+        return None
+
+
+def pinned_off(backend) -> bool:
+    """판 169: 백엔드 params 가 생각을 박아 껐나(chat_template_kwargs.enable_thinking = false). 생각이 고정인 API(thinking_control = none)는 아니다."""
+    if getattr(backend, "thinking_control", "chat_template") == "none":
+        return False
+    return ((getattr(backend, "params", None) or {}).get("chat_template_kwargs") or {}).get("enable_thinking") is False
+
+
+def pinned_off_note(backend, s: dict, thinking=None) -> tuple[str, list[str]]:
+    """판 169: 백엔드가 생각을 박아 껐는데 생각 손잡이(등급 · 프로필 · 환경)가 생각을 바라면 경고 한 줄과 무시되는 칸.
+    등급 think = true/false(또는 /think · --think)로 켬끔을 정했으면 그것이 이기므로 경고하지 않는다. 문제가 없으면 ("", [])."""
+    if thinking is not None or not pinned_off(backend):
+        return "", []
+    src = s.get("source") or {}
+    keys = []
+    for k, name in (("max_tokens", "think_max_tokens"), ("max_first", "think_max_tokens_first"), ("budget", "thinking_token_budget"),
+                    ("repeat_cut", "think_repeat_cut")):
+        if s.get(k):
+            keys.append(f"{name}({src.get(k) or src.get('max_tokens') or '?'})")
+    if s.get("params"):
+        keys.append(f"think_sampling({src.get('sampling') or '?'})")
+    if s.get("effort"):
+        keys.append(f"reasoning_effort {s['effort']}({src.get('effort') or '?'})")
+    if not keys:
+        return "", []
+    name = getattr(backend, "name", "?")
+    return (f"백엔드 {name} 가 생각을 끔(params chat_template_kwargs.enable_thinking = false) — 등급 생각 칸 무시됨"
+            f"({', '.join(keys)}). 등급에 think = true 를 적거나 백엔드 params 에서 enable_thinking 을 뺀다"), keys
 
 
 def is_on(backend, thinking) -> bool:

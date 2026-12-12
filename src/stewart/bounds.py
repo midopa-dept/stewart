@@ -6,7 +6,8 @@
 - 안·밖은 글자가 아니라 파일 시스템으로 가른다: 실제 경로의 위쪽 폴더를 차례로 올라가며, 있는 폴더가 쓰기 허용 폴더와 같은 것
   (같은 장치·같은 inode)이면 안이다. 대소문자를 가리지 않는 볼륨에서 /Work 와 /work 는 같은 폴더로 잡히고, 가리는 볼륨에서는 다른 폴더다.
 - 쓰기 허용 폴더: 작업 폴더 + 프로필 extra_write_dirs + 임시 폴더(tempfile.gettempdir()·/tmp·/var/tmp) + /dev/null 같은 장치.
-- chat 은 밖 쓰기를 모드와 관계없이 물어 본다(y 는 그 실제 경로 하나만 이 세션에서 연다). run 은 거부하고 까닭을 도구 결과로 돌려준다.
+- chat 은 밖 쓰기를 모드와 관계없이 물어 본다(y 는 그 실제 경로 하나만 이 세션에서 연다).
+- 사람 없는 차례(run · chat --once, 판 170 unattended.py)는 묻지 않고 쓰고 그 경로를 남긴다. STEWART_UNATTENDED=0 이면 run 은 거부하고 까닭을 도구 결과로 돌려준다.
 
 Windows(WIN-3, osdep.win_path_kind): 경로를 풀기 전에 UNC·드라이브 상대(C:x)·대체 스트림(a:s)·끝 점/공백·CON 같은 예약 이름·
 흉내 내지 않는 /dev/… 는 "밖"으로 보고 묻는다. /dev/null·NUL 같은 버리는 장치는 안으로 본다. 임시 폴더는 tempfile.gettempdir() 하나다

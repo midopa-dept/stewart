@@ -67,6 +67,8 @@ class Backend:
     adapter: str = ""            # 지금 쓰는 판(비면 기반 모델). STEWART_ADAPTER=<판>|off 가 이긴다
     adapter_style: str = "model"  # model = 요청 model 칸을 어댑터 이름으로(vLLM) · lora = 요청 lora 칸 [{id, scale}](llama.cpp)
     adapter_scale: float = 1.0
+    hanja_ban_file: str = ""   # 판 169: 한자 지킴이 금지 목록(이 모델 어휘의 토큰 번호 JSON). 켜고 끄기는 표 맨 위 hanja_guard(hanja.py)
+    slot_pin: bool = False   # 판 169: llama.cpp 슬롯 고정(메인 id_slot 0 · 작업자·검증자 1, cache_prompt 켬). 기본 끔. STEWART_SLOT_PIN=1|0 이 이긴다
     context_budget: int | None = None   # 실사용 문맥 몫(토큰). 창(max_context)이 커도 이 값을 창으로 보고 압축한다(길수록 느리고 비싸고 흐려진다). STEWART_CONTEXT_BUDGET 가 이긴다
 
     def active_adapter(self) -> str:
@@ -203,6 +205,20 @@ def _effort_values(path, name, v) -> list | None:
     return [x.strip().lower() for x in v]
 
 
+def top_choice(key: str, choices: tuple, default: str, env_name: str | None = None, path=None, env=None) -> str:
+    """판 169: backends 표 맨 위의 전역 한 칸(프로필·등급과 무관). 환경 변수가 이긴다. 표가 없거나 값이 틀리면 default."""
+    env = os.environ if env is None else env
+    v = str(env.get(env_name) or "").strip().lower() if env_name else ""
+    if v in choices:
+        return v
+    try:
+        data = tomllib.loads(Path(path or backends_path()).read_text(encoding="utf-8"))
+    except (OSError, ValueError, ConfigError):
+        return default
+    v = str(data.get(key) or default).strip().lower()
+    return v if v in choices else default
+
+
 def load_backends(path: Path | None = None) -> tuple[dict[str, Backend], str]:
     path = Path(path) if path else backends_path()
     data = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -238,6 +254,8 @@ def load_backends(path: Path | None = None) -> tuple[dict[str, Backend], str]:
                 adapter=str(b.get("adapter") or ""),
                 adapter_style=str(b.get("adapter_style") or "model"),
                 adapter_scale=float(b.get("adapter_scale", 1.0)),
+                slot_pin=bool(b.get("slot_pin", False)),
+                hanja_ban_file=str(b.get("hanja_ban_file") or ""),
             )
             ad = out[name]
             if ad.adapter_style not in ("model", "lora"):

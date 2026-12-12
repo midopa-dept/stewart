@@ -252,6 +252,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--resume")
     a = ap.parse_args(argv)
     from . import osdep
+    from .backend import set_process_role
+    set_process_role("worker")   # 판 169: 허브 작업자 세션은 슬롯 고정을 켠 백엔드에서 id_slot 1
     fd = osdep.open_child_pipe(a.approval_fd, a.approval_handle)   # 받자마자 상속 불가(셸 도구의 자식에게 물려주지 않는다)
     sd = SessionDir(Path(a.session_dir))
     cfg = read_json(sd.config_file)

@@ -19,6 +19,16 @@ TABLE = ('default = "big"\n[backends.big]\nbase_url = "http://127.0.0.1:9/v1"\nm
 
 
 class TOnce(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):   # 판 170: --once 의 되묻기(ask_user)는 무인 실행을 끈 길(STEWART_UNATTENDED=0)에서 본다 — 켠 길은 test_u170_unattended
+        from unittest import mock as _m
+        cls._un = _m.patch.dict(os.environ, {"STEWART_UNATTENDED": "0"})
+        cls._un.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._un.stop()
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         (self.tmp / "b.toml").write_text(TABLE, encoding="utf-8")
