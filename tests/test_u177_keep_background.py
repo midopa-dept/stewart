@@ -37,14 +37,25 @@ def free_port() -> int:
     return p
 
 
-def server_cmd(port: int) -> str:   # 30초 뒤 스스로 끝나는 작은 HTTP 서버(상한)
-    py = ("import http.server,threading,os;threading.Timer(30,lambda:os._exit(0)).start();"
-          f"http.server.HTTPServer(('127.0.0.1',{port}),http.server.SimpleHTTPRequestHandler).serve_forever()")
+def server_cmd(port: int) -> str:   # 30초 뒤 스스로 끝나는 작은 TCP 서버(상한)
+    # 순수 socket bind · listen · accept 되풀이. http.server 는 server_bind 에서 socket.getfqdn(역 이름 풀이)을 부르는데, 셸이 띄운
+    # 별도 python3 에는 tests/__init__.py 의 _bind_no_fqdn 패치가 닿지 않는다(CI macOS 러너에서 5초 안에 못 뜸, 공개 CI 12-13).
+    py = ("import socket,threading,os;threading.Timer(30,lambda:os._exit(0)).start();"
+          "s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);"
+          f"s.bind(('127.0.0.1',{port}));s.listen(16);print('listening',{port},flush=True);"
+          "[c.close() for c in iter(lambda:s.accept()[0],None)]")
     # nohup 은 SIGHUP 만 막아 묶음은 같다. macOS 샌드박스의 nohup 은 "can't detach from console" 로 실패해서 시험은 & 만 쓴다.
     return f"python3 -c \"{py}\" > srv.log 2>&1 &"
 
 
-def up(port: int, wait: float = 5.0) -> bool:
+def srv_log(d: Path) -> str:   # up() 이 실패하면 시험 서버가 남긴 글(어디서 멈췄는지)을 실패 글에 싣는다
+    try:
+        return "srv.log: " + ((Path(d) / "srv.log").read_text(encoding="utf-8", errors="replace")[-2000:] or "(비었음)")
+    except OSError as e:
+        return f"srv.log 없음: {e}"
+
+
+def up(port: int, wait: float = 10.0) -> bool:
     end = time.monotonic() + wait
     while time.monotonic() < end:
         try:
@@ -94,7 +105,7 @@ class TShell(Base):
         sh = self.shell(True)
         rc, out, note = sh.run(server_cmd(port), 30)
         self.assertEqual(rc, 0, (out, note))
-        self.assertTrue(up(port))
+        self.assertTrue(up(port), srv_log(self.tmp))
         self.assertTrue(sh.detached, "띄워 둔 자식을 적어 둠")
         sh.close()
         self.pids += [x["pid"] for x in sh.left_running]
@@ -107,7 +118,7 @@ class TShell(Base):
         port = free_port()
         sh = self.shell(False)
         sh.run(server_cmd(port), 30)
-        self.assertTrue(up(port))
+        self.assertTrue(up(port), srv_log(self.tmp))
         pids = list(osdep.group_members(sh.proc.pid))
         self.pids += pids
         sh.close()
@@ -121,7 +132,7 @@ class TShell(Base):
         port = free_port()
         sh = self.shell(True)
         sh.run(server_cmd(port), 30)
-        self.assertTrue(up(port))
+        self.assertTrue(up(port), srv_log(self.tmp))
         self.pids += list(sh.detached)
         rc, out, note = sh.run("sleep 30", 1)
         self.assertIsNone(rc)
@@ -142,6 +153,14 @@ class TSession(Base):
         b = Backend("f", "http://127.0.0.1:9/v1", "m", "q", 100000, retries=0)
         s = C.ChatSession(p, b, Recorder(self.tmp / "runs", "c"), FakeUI(), stream=False, mode="auto", unattended=unattended)
         self.addCleanup(lambda: s.rec._ev.closed or s.rec._ev.close())
+        done: list = []
+
+        def close_once():   # 시험이 중간에 실패해도 셸(과 그 묶음)을 닫는다 — 전에는 실패하면 셸이 새어 다음 시험까지 번졌다
+            if not done:
+                done.append(1)
+                s.close()
+        self.close_sess = close_once
+        self.addCleanup(close_once)
         return s
 
     def go(self, unattended: bool, env: dict | None = None):
@@ -149,10 +168,10 @@ class TSession(Base):
         s = self.sess(unattended, env or {})
         with mock.patch.object(C, "chat", side_effect=[r(calls=[("run_shell", {"command": server_cmd(port)})]), r("끝")]):
             s.turn("서버를 띄워 두어라")
-        self.assertTrue(up(port))
+        self.assertTrue(up(port), srv_log(self.tmp))
         self.pids += list(getattr(s.env.shell, "detached", {}) or {})
         self.pids += list(osdep.group_members(s.env.shell.proc.pid)) if s.env.shell.proc else []
-        s.close()
+        self.close_sess()
         ev = [json.loads(x) for x in (s.rec.dir / "events.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
         sc = [e for e in ev if e["kind"] == "shell_cleanup"]
         return port, sc[0] if sc else {}
@@ -200,7 +219,7 @@ class TRun(Base):
 
     def test_run_unattended_keeps(self):
         port, sc = self.go(True)
-        self.assertTrue(up(port, 2), "run 무인 길도 끝난 뒤 서버가 산다")
+        self.assertTrue(up(port, 2), "run 무인 길도 끝난 뒤 서버가 산다 " + srv_log(self.tmp))
         self.assertEqual(len(sc["left_running"]), 1)
 
     def test_run_attended_cleans(self):
