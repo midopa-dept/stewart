@@ -65,11 +65,11 @@ class TOrder(unittest.TestCase):
 
 class TExtract(unittest.TestCase):
     def test_extract(self):
-        text = ("a.txt 를 고쳤다.\n\n사용자 할 일:\n- [손작업/막힘] Vast 토큰 넣기 — 키체인에 한 번, 안 하면 빌리기가 멈춘다\n"
+        text = ("a.txt 를 고쳤다.\n\n사용자 할 일:\n- [손작업/막힘] API 토큰 넣기 — 키체인에 한 번, 안 하면 빌리기가 멈춘다\n"
                 "- [결정] 배포 판 고르기\n- 그냥 확인할 것 -- 화면 한 번\n\n다른 글\n- 이건 목록이지만 절 밖")
         got = extract_todos(text)
         self.assertEqual([(x["title"], x["type"], x["urgency"]) for x in got],
-                         [("Vast 토큰 넣기", "손작업", "막힘"), ("배포 판 고르기", "결정", "보통"), ("그냥 확인할 것", "확인", "보통")])
+                         [("API 토큰 넣기", "손작업", "막힘"), ("배포 판 고르기", "결정", "보통"), ("그냥 확인할 것", "확인", "보통")])
         self.assertEqual(got[0]["detail"], "키체인에 한 번, 안 하면 빌리기가 멈춘다")
         self.assertEqual(extract_todos("## 사람이 할 일\n1. [마감] 서류 내기\n"), [{"title": "서류 내기", "detail": "", "type": "확인", "urgency": "마감"}])
         self.assertEqual(extract_todos("보고만 있다\n- 목록"), [])

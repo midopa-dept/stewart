@@ -877,7 +877,7 @@ def main(argv: list[str] | None = None) -> int:
                 sf = (r.get("status") or {}).get("stop_failed")
                 if sf:
                     bar = "!" * 72
-                    print(f"\n{bar}\n경고: 파드가 스스로 멈추지 못했다 — 과금이 계속된다. Vast Instances 화면에서 Stop(■)을 눌러야 한다.\n"
+                    print(f"\n{bar}\n경고: 파드가 스스로 멈추지 못했다 — 과금이 계속된다. 대여 업체의 인스턴스 화면에서 Stop(■)을 눌러야 한다.\n"
                           f"  사유 {sf.get('reason')}, 실패 {sf.get('count')}회, 마지막 {sf.get('last_ts')}: {sf.get('last_error')}\n{bar}",
                           file=sys.stderr)
                     return 3

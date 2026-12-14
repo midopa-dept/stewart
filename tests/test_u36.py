@@ -15,11 +15,11 @@ class TBoard(unittest.TestCase):
         self.b = Board(Path(tempfile.mkdtemp()), notify=self.sent.append)
 
     def test_todos(self):
-        a = self.b.add_todo("Vast 토큰 넣기", "키체인에", "손작업", "막힘")
+        a = self.b.add_todo("API 토큰 넣기", "키체인에", "손작업", "막힘")
         c = self.b.add_todo("분석 문구 정하기", type="결정")
         self.assertEqual((a["id"], c["id"]), ("U-1", "U-2"))
-        self.assertEqual(self.b.add_todo("Vast 토큰 넣기")["id"], "U-1")                 # 같은 열린 할 일은 다시 안 넣음
-        self.assertEqual(self.sent, ["stewart 사용자 할 일 U-1: Vast 토큰 넣기", "stewart 사용자 할 일 U-2: 분석 문구 정하기"])
+        self.assertEqual(self.b.add_todo("API 토큰 넣기")["id"], "U-1")                 # 같은 열린 할 일은 다시 안 넣음
+        self.assertEqual(self.sent, ["stewart 사용자 할 일 U-1: API 토큰 넣기", "stewart 사용자 할 일 U-2: 분석 문구 정하기"])
         self.assertEqual([t["id"] for t in self.b.open_todos()], ["U-1", "U-2"])            # 막힘이 보통보다 앞
         self.b.close_todo("U-1", "done", "넣음")
         self.assertEqual([t["id"] for t in self.b.open_todos()], ["U-2"])

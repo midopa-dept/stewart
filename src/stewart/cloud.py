@@ -179,7 +179,7 @@ def wait(backend, port: int, runs_dir: Path, timeout_s: float = 2700, interval_s
         append_history({"event": "ready", **{k: res.get(k) for k in ("instance_id", "machine_id", "used_before",
                                                                       "to_container_s", "to_status_s", "to_ready_s")}}, d)
     else:
-        res["error"] = f"{round(timeout_s / 60)}분 안에 /v1/models 가 되지 않았다 — 래퍼 status·Vast 로그(HALT 줄)를 본다"
+        res["error"] = f"{round(timeout_s / 60)}분 안에 /v1/models 가 되지 않았다 — 래퍼 status·대여 업체 로그(HALT 줄)를 본다"
         if host.endswith(TAILNET_SUFFIX) and not res.get("addr") and res["status_at"] is None and status_fn is not None:
             res["error"] += f" (그 사이 {host} 가 사설망에 붙지 않았다 — tailscale ip 가 주소를 주지 않음)"
     return res
