@@ -74,7 +74,7 @@ stewart 의 몇몇 기능은 공개된 연구·글을 보고 설계했습니다.
 | Wang et al., 2026. [Rethinking the Evaluation of Harness Evolution for Agents](https://arxiv.org/abs/2607.12227) | 실행기를 고치면서 본 과제로 다시 재면 이득이 부풀려진다 | 자체 과제는 회귀 시험으로만 씁니다. 엔진의 각 장치(되풀이 알림, 잘라내기, 다시 묻기, 끝내기 전 확인 등)가 언제 무엇을 했는지 실행 기록에 남겨 장치별 효과를 볼 수 있게 했습니다(`components.py`). 같은 과제를 여러 번 돌리는 `stewart bench -n` | 부분 |
 | Merrill et al., 2026. [Terminal-Bench: Benchmarking Agents on Hard, Realistic Tasks in Command Line Interfaces](https://arxiv.org/abs/2601.11868) | 명령 줄에서 푸는 공개 벤치마크 | 어댑터가 없습니다 | 계획 |
 
-같은 Claude 모델에서 Claude Code 와 실행기만 바꿔 잰 결과는 [README 의 비교 절](../README.md#같은-모델에서-실행기만-바꿨을-때)에 조건·한계와 함께 있습니다.
+같은 Claude 모델에서 Claude Code 와 실행기만 바꿔 잰 결과는 [README 의 비교 절](../README.ko.md#같은-모델에서-실행기만-바꿨을-때)에 조건·한계와 함께 있습니다.
 
 ## 다른 실행기 비교의 근거
 

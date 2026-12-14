@@ -4,7 +4,7 @@
 
 These screens were taken on a demo project (`demo-shop`) with a demo model (`demo-model`) that returns scripted answers. stewart draws the screens for real, but what the model says and which tools it calls follow a script. They do not show model quality. The conversation is in English; interface labels are in Korean.
 
-[Back to the README](../README.en.md)
+[Back to the README](../README.md)
 
 ## 1. Hub: reproducing and fixing a bug
 
