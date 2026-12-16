@@ -18,6 +18,7 @@ VALUES = {
     "같은 호출을 결과가 같은 채로 {n}번 되풀이해": "the same call was repeated {n} times with the same result, so",
     "생각이 단계 생성 상한에 {n}걸음 연달아 닿아": "thinking hit the per-step output limit {n} steps in a row, so",
     "본문 없이 멈춰": "the model stopped without any text, so",
+    "(파이썬은 `{p}`)": " (for Python use `{p}`)",   # SW-59: webnudge.missing_note 의 alt
     "모델 출력이 거듭 깨져": "the model output was garbled repeatedly, so",
     "주어진 시간이 거의 다 되어": "the time budget is almost used up, so",
     "도구 호출이 모두 실패한 단계가 이어짐": "several steps in a row where every tool call failed",
@@ -34,7 +35,7 @@ VALUES = {
 
 def _pairs() -> list[tuple[str, str]]:
     from . import compact as CP, cutoff as CO, guard as G, hooks as HK, intent as IN, reflect as RF, selfcheck as SC, steer as ST
-    from . import unattended as UN
+    from . import unattended as UN, webnudge as WN
     from .chat import DUP_NOTE, NARRATE_NOTE
     return [
         (G.NOTE, "[engine] You made the same call {n} times (no file-changing call in between) and got the same result. Nothing new "
@@ -65,6 +66,10 @@ def _pairs() -> list[tuple[str, str]]:
         (UN.HUMAN_NOTE, "\n\n[engine] This looks like a limit only a person can lift ({what}). There is no person in this run. Do not "
                         "try more commands of the same kind; finish another way, or, if the answer format is not fixed, note briefly "
                         "at the end what you could not do and why. {how}"),
+        (WN.NOTE_MISSING, "\n\n[engine] The command `{name}` is not in this shell. Use what the environment info lists{alt}."),   # SW-59
+        (ST.SECRET_READ_NOTE, "[engine] {paths} is a secret-looking file. The contents of secret-looking files are not read by default. "
+                              "For the name and size use `ls -l <file>`; for key names, instead of `sed -E 's/=.*$/=<hidden>/' <file>`, "
+                              "ask the person. Read it only if the person clearly says so."),   # SW-59
         (ST.SOFT_NOTE, "\n\n[engine] Output received · exit code 1 — the last condition was false (a [ ] test ending with &&) or "
                        "grep found no match. This may not be a failure. Read the output above and move on (no need to run the same "
                        "command again)."),
@@ -83,6 +88,7 @@ def _pairs() -> list[tuple[str, str]]:
         (CO.GARBLED_NOTE, "[engine] The previous reply came out as garbled characters and was left out of the context. With what you "
                           "know now, call a tool or write the final answer right away."),
         (CP.NOTE, "\n…(compacted: originally {n} chars. Read it again if you need it)"),
+        (CP.NOTE_LINES, "\n…(compacted: originally {n} chars · {lines} lines — only lines 1–{kept} kept. Read it again if you need it)"),   # SW-59 ④
         (DUP_NOTE, "[engine] Identical to an earlier call in this reply, so it was not run again. See the result of that call."),
         (NARRATE_NOTE, "[engine] Say in one sentence what you are doing and what you found, then continue."),
         ("\n\n[엔진] 똑같은 호출이 {n}번 실패했다. 되풀이하지 말고 현재 상태를 확인하거나 다른 방법을 써라.",

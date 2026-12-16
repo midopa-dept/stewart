@@ -9,6 +9,7 @@ import hashlib
 import os
 import shutil
 import tempfile
+# SW-59: S4(공개 키 읽기를 끈 변형)의 금은 비밀 꼴 파일 알림을 영어표(entr.py)에 넣어 바뀌었다 — 옛 금 6f9f8e03…(한국어 알림이 그대로 나감).
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,7 +21,7 @@ from tests.test_u177_d2b_bytes import tc
 GOLD = {"S1": (4, "6744344c38e1511984d295e9b3a412d3db6bc2ed43be32c7119367f4531815cd"),
         "S2": (3, "ffa444118ae7dab31063b63e99ac06e8511c15f2008c217790f87314aeb65a23"),
         "S3": (13, "0c3c1d37e030b4f4ff4cf3da78c0647fcfd6cf7dfb80aba555fb1b143101e102"),
-        "S4": (6, "6f9f8e0381a68deb6f66aaffaefe600de0b5d6ac6debd5a65759f1426bf06510"),
+        "S4": (6, "08d8eea66b8f5342181ede437fee083a8929f686ab8cb60979adb87eba99db42"),
         "S5": (6, "22ab47e532da4f23db8bbf3add02b89b58211d7e7c45e1dd323d5114e59d98fc")}
 
 # 되풀이 끊개에 걸리지 않는 긴 생각(문단마다 다른 낱말) — E.LONG 은 비슷한 문단이라 예산보다 되풀이 끊개가 먼저 걸린다

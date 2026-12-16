@@ -122,7 +122,8 @@ def rows(backends: dict, default: str, tiers: dict, instance_backend: str | None
         from . import spawn as SP
         r["effort"] = SP.effort_view(name, (t or {}).get("think"), b)   # 판 132: 생각 깊이와 출처
         r.update(keychain=b_kc or b.api_key_keychain or "", key_env=b.api_key_env or "")
-        r.update(model=b.model, url=b.base_url, external=b.external(), provider=b.provider_label() if b.external() else "",
+        from .webfetch import redact_url   # 판 185: 표 · 허브 화면 JSON 에 user:password@ 를 싣지 않는다(연결은 backends 로)
+        r.update(model=b.model, url=redact_url(b.base_url), external=b.external(), provider=b.provider_label() if b.external() else "",
                  concurrency=b.concurrency, manual=manual, key=ks, key_where=kw, priced=bool(b.price),
                  status="nokey" if ks == "없음" else "unchecked")
         if manual and b.external():

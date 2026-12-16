@@ -109,12 +109,29 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
+_AUTH = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.-]*:)?//)([^/?#]*)@")
+
+
+def redact_url(url: str) -> str:
+    """오류 글 · 기록에 실을 주소: 사용자 정보(user:password@)를 *** 로 가린다(판 185 — 거부 까닭 글 · fetch_log · 실행 meta 에
+    비밀번호가 실렸다). 호스트 · 경로는 남긴다. 사용자 정보가 없으면 그대로."""
+    return _AUTH.sub(lambda m: m.group(1) + "***@", str(url or ""))
+
+
+_redact = redact_url
+
+
 def _check_url(url: str) -> urllib.parse.SplitResult:
-    u = urllib.parse.urlsplit(url.strip())
+    s = url.strip()
+    try:                       # 판 185: 닫히지 않은 [ · 숫자 아닌 · 범위 밖 포트의 ValueError 도 거부 길로(외부 검토 지적)
+        u = urllib.parse.urlsplit(s)
+        u.port
+    except ValueError as e:
+        raise FetchError(f"주소를 해석할 수 없다: {_redact(s)[:200]} ({e})") from None
     if u.scheme not in ("http", "https"):
-        raise FetchError(f"http·https 주소만 받는다: {url[:200]}")
+        raise FetchError(f"http·https 주소만 받는다: {_redact(s)[:200]}")
     if not u.hostname:
-        raise FetchError(f"주소에 호스트가 없다: {url[:200]}")
+        raise FetchError(f"주소에 호스트가 없다: {_redact(s)[:200]}")
     if u.username or u.password:
         raise FetchError("주소에 사용자 이름·비밀번호를 넣지 않는다")
     return u

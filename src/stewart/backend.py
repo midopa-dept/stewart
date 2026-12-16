@@ -668,7 +668,8 @@ def _send_once(backend: Backend, body: dict, overrides: dict | None):
         return _open(backend, "/chat/completions", body, backend.timeout_s)
     except BackendError as e:
         text = e.body or ""
-        bad = [k for k in (overrides or {}) if k in SAMPLING_KEYS + ("reasoning_effort", "thinking_token_budget", "seed") and k in body and k in text]   # seed: 판 169 되풀이 되묻기
+        bad = [k for k in (overrides or {}) if k in SAMPLING_KEYS + ("reasoning_effort", "thinking_token_budget", "reasoning_budget_tokens",
+                                                                                     "thinking_budget_tokens", "seed") and k in body and k in text]   # seed: 판 169 되풀이 되묻기
         ctk = (overrides or {}).get("chat_template_kwargs")
         if isinstance(ctk, dict) and "reasoning_effort" in ctk and "reasoning_effort" in text \
                 and "reasoning_effort" in (body.get("chat_template_kwargs") or {}):

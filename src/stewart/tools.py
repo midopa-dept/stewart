@@ -1193,7 +1193,7 @@ def web_fetch(env: ToolEnv, url: str, offset: int = 0, max_chars: int = FETCH_MA
     if not env.web:
         return False, "web_fetch 가 꺼져 있다(웹 사용이 설정되지 않음)."
     offset, max_chars = max(0, int(offset or 0)), max(500, min(int(max_chars or FETCH_MAX_CHARS), FETCH_MAX_CHARS))
-    entry = {"url": url}
+    entry = {"url": W.redact_url(url)}   # 판 185: 기록(fetch_log → 실행 meta web_fetches)에 user:password@ 를 남기지 않는다
     env.fetch_log.append(entry)
     if url in env.fetch_cache:
         title, text, final = env.fetch_cache[url]
@@ -1201,7 +1201,7 @@ def web_fetch(env: ToolEnv, url: str, offset: int = 0, max_chars: int = FETCH_MA
     else:
         try:
             res = W.get(url, timeout_s=float(env.web.get("timeout_s", 20)))
-            entry.update(final_url=res["final_url"], status=res["status"], content_type=res["content_type"],
+            entry.update(final_url=W.redact_url(res["final_url"]), status=res["status"], content_type=res["content_type"],
                          bytes=res["bytes"], redirects=len(res["redirects"]))
             if res["status"] >= 400:
                 return False, f"받기 실패: HTTP {res['status']} ({res['final_url'][:200]})"

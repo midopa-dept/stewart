@@ -168,7 +168,12 @@ def lower_hot(fail_count: dict, nudge: int, stop: int) -> list[str]:
 
 
 def append_user(messages: list[dict], text: str) -> None:
-    """사람 메시지로 붙인다. 마지막이 이번에 붙인(아직 보내지 않은) 사람 메시지면 그 뒤에 잇는다."""
+    """사람 메시지로 붙인다. 마지막이 이번에 붙인(아직 보내지 않은) 사람 메시지면 그 뒤에 잇는다.
+    SW-59 ①(STEWART_NOTE_IN_TOOL, 기본 끔): 켜져 있고 마지막이 도구 결과면 그 꼬리에 붙인다 — user 말이 끼지 않아 current_turn 사고가 남는다."""
+    from . import carve as CV
+    if CV.note_in_tool() and messages and messages[-1].get("role") == "tool" and isinstance(messages[-1].get("content"), str):
+        messages[-1]["content"] += "\n\n" + text
+        return
     if messages and messages[-1].get("role") == "user" and isinstance(messages[-1].get("content"), str):
         messages[-1]["content"] += "\n\n" + text
     else:

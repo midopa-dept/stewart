@@ -27,6 +27,7 @@ python node perl ruby jq yq cp scp tar zip openssl""".split())
 SAFE_SECRET = frozenset({"ls", "stat", "wc", "test", "[", "[[", "file", "du"})   # 이름·크기만 보는 프로그램
 NAMES_ONLY_HINT = ("비밀 꼴 파일 내용은 기본으로 읽지 않는다. 이름·크기는 `ls -l <파일>`, 키 이름만은 "
                    "`sed -E 's/=.*$/=<가림>/' <파일>` 대신 사람에게 물어라. 사람이 읽으라고 분명히 말하면 읽는다.")
+SECRET_READ_NOTE = "[엔진] {paths} 은 비밀 꼴 파일이다. " + NAMES_ONLY_HINT   # SW-59: 틀을 하나로(entr.py 영어표가 이 틀을 쓴다)
 
 
 def words(cmd: str) -> list[str]:

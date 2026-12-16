@@ -44,6 +44,12 @@ ENV_MAX_FIRST, ENV_EFFORT, ENV_EFFORT_AT = "STEWART_THINK_MAX_TOKENS_FIRST", "ST
 # 판 123(실험 손잡이, 기본 없음): 서버의 생각 예산 칸(vLLM 요청 thinking_token_budget — 예산에 닿으면 서버가 생각을 닫는다).
 # 생각 켬 요청에만 싣는다. 서버가 모른다고 400 이면 빼고 다시 보낸다(backend.dropped_params).
 ENV_BUDGET = "STEWART_THINKING_TOKEN_BUDGET"
+# SW-59 ⑤(기본 vllm = 지금과 같다): 서버 생각 예산을 싣는 키 이름. strata = reasoning_budget_tokens 를 받는 서버(닿으면 서버가 짧은 맺음 줄과
+# </think> 로 생각을 닫고 같은 응답에서 답한다 — 엔진 user 말이 끼지 않아 사고를 잃지 않는다), llamacpp = thinking_budget_tokens, all = 셋 다.
+ENV_BUDGET_KEY = "STEWART_THINKING_BUDGET_KEY"
+BUDGET_KEYS = {"vllm": ("thinking_token_budget",), "strata": ("reasoning_budget_tokens",), "llamacpp": ("thinking_budget_tokens",),
+               "all": ("thinking_token_budget", "reasoning_budget_tokens", "thinking_budget_tokens")}
+BUDGET_SLACK, BUDGET_SLACK_MIN = 1.25, 64   # 서버가 예산을 지켰나 어림하는 여유(생각 글자 / 2.65 토큰)
 ENV_REPEAT = "STEWART_THINK_REPEAT_CUT"   # 판 159: 생각 되풀이 끊개 문턱(기본 끔)
 ENV_TEMP = "STEWART_THINK_TEMPERATURE"   # 판 183: 생각 켬 요청의 temperature 만(없음 = 묶음 값 그대로, 0 < t ≤ 2)
 REPEAT_MIN_CHARS = 24                     # 이보다 짧은 문단은 세지 않는다("잠깐." 같은 짧은 말은 흔히 되풀이된다)
@@ -136,6 +142,13 @@ def settings(profile, env=None) -> dict:
             budget, src["budget"] = int(v), "env"
         else:
             bad.append(ENV_BUDGET)
+    bkey = None
+    v = env.get(ENV_BUDGET_KEY)
+    if v is not None and v.strip():
+        if v.strip().lower() in BUDGET_KEYS:
+            bkey = v.strip().lower()
+        else:
+            bad.append(ENV_BUDGET_KEY)
     v = env.get(ENV_REPEAT)
     if v is not None:
         if v.strip() in ("", "0"):
@@ -203,6 +216,8 @@ def settings(profile, env=None) -> dict:
         out["effort"], out["effort_at"] = effort, at
     if budget:
         out["budget"] = budget
+        if bkey and bkey != "vllm":
+            out["budget_keys"] = list(BUDGET_KEYS[bkey])
     if repeat:
         out["repeat_cut"] = repeat
         if not near:
@@ -422,5 +437,16 @@ def call_kwargs(backend, s: dict, thinking, est_prompt: int, first: bool = False
     if s["params"]:
         out["overrides"] = {**out.get("overrides", {}), **dict(s["params"])}
     if s.get("budget"):
-        out["overrides"] = {**out.get("overrides", {}), "thinking_token_budget": s["budget"]}
+        out["overrides"] = {**out.get("overrides", {}), **{k: s["budget"] for k in (s.get("budget_keys") or ("thinking_token_budget",))}}
     return out
+
+
+def budget_check(s: dict, think: str | None) -> dict | None:
+    """SW-59 ⑤: 서버 생각 예산을 실은 걸음에서 받은 생각이 예산을 지켰나 어림한다(생각 글자 / 2.65). 예산이 없으면 None.
+    서버가 키를 모르고 조용히 무시하면 honored = False 가 쌓인다 — GPU 대조에서 키 이름이 듣는지 가리는 자리."""
+    b = s.get("budget")
+    if not b:
+        return None
+    est = int(len(think or "") / 2.65)
+    return {"budget": b, "keys": list(s.get("budget_keys") or ("thinking_token_budget",)), "est_tokens": est,
+            "honored": est <= b * BUDGET_SLACK + BUDGET_SLACK_MIN}

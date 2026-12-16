@@ -55,8 +55,28 @@ def repeat_stats(text: str, n: int = 16, tail: int = 600) -> dict:
     return {"chars": len(text or ""), "tokens_est": est_tokens(text or ""), "dup16": round(dup, 3), "tail_seen16": round(seen, 3)}
 
 
+ENV_CLIP_LINES = "STEWART_COMPACT_CLIP_LINES"   # SW-59 ④(기본 끔): 접을 때 줄을 통째로 남기고 남긴 줄 범위를 적는다
+NOTE_LINES = "\n…(압축: 원래 {n}자 · {lines}줄 — 줄 1–{kept} 만 남김. 필요하면 다시 읽어라)"
+
+
+def _clip_lines_on() -> bool:
+    import os
+    return str(os.environ.get(ENV_CLIP_LINES, "")).strip().lower() in ("1", "on", "true", "yes")
+
+
 def _clip(s: str, n: int) -> str:
-    return s if len(s) <= n else s[:n] + NOTE.format(n=len(s))
+    if len(s) <= n:
+        return s
+    if _clip_lines_on():   # SW-59 ④: 앞 줄을 통째로(첫 줄이 n 보다 길면 그 줄만 n 자) — 줄 번호 붙은 읽기 결과의 번호가 이어진다
+        lines = s.split("\n")
+        keep, used = [], 0
+        for ln in lines:
+            if keep and used + len(ln) + 1 > n:
+                break
+            keep.append(ln if keep or len(ln) <= n else ln[:n])
+            used += len(keep[-1]) + 1
+        return "\n".join(keep) + NOTE_LINES.format(n=len(s), lines=len(lines), kept=len(keep))
+    return s[:n] + NOTE.format(n=len(s))
 
 
 def clip_block(messages: list[dict], start: int, end: int, clip: int = CLIP, alt=None) -> dict:

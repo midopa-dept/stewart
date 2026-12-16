@@ -487,6 +487,9 @@ def main(argv: list[str] | None = None) -> int:
         if any(x in ("-h", "--help") for x in rest):   # 도움말 첫 줄에 이름 한 줄(판 118)
             print(SF.TALK_ABOUT)
         args0 = ["chat", "-p", SF.TALK_PROFILE] + rest if not any(x in ("-p", "--profile") for x in rest) else ["chat"] + rest
+    if args0[:1] == ["acp"]:   # SW-55: ACP 에이전트(stdio JSON-RPC). 클라이언트가 붙이는 고정 인자(--acp 등)를 받아 넘기려고 argparse 앞에서 가른다
+        from .acp import main as acp_main
+        return acp_main(args0[1:])
     if args0[:1] == ["instance"]:   # stewart instance <이름> start|run|check|profile|dirs — 따로 도는 허브(instance.py)
         from .instance import main as instance_main
         return instance_main(args0[1:])
@@ -685,6 +688,8 @@ def main(argv: list[str] | None = None) -> int:
     hu.add_argument("--config", default=None)
     hu.add_argument("--state-dir", default=None, help="허브 폴더(허브를 띄울 때와 같은 값)")
     hu.add_argument("--password-stdin", action="store_true", help="비밀번호를 표준 입력 한 줄로(묻지 않음)")
+    sub.add_parser("acp", help="ACP(Agent Client Protocol) 에이전트로 stdio 에서 돈다 — ACP 클라이언트가 띄운다"
+                               " [-p 프로필] [--backend B] [--mode edits|auto|ask|plan] [--runs-dir D] [--no-stream]")
     wk = sub.add_parser("worker", help="(허브가 띄운다) 작업자 세션 하나")
     wk.add_argument("--session-dir", required=True)
     wk.add_argument("--approval-fd", type=int)
@@ -786,12 +791,13 @@ def main(argv: list[str] | None = None) -> int:
             from .organize.cli import main as organize_main
             return organize_main(a.rest)
         if a.cmd == "backends":
+            from .webfetch import redact_url
             backends, default = load_backends()
             for n, bk in backends.items():
                 mark = "*" if n == default else " "
                 key = f" 키={bk.api_key_env}({'있음' if bk.api_key() else '없음'})" if bk.api_key_env else ""
                 print(f"{mark} {n:6} {'켜짐' if bk.enabled else '꺼짐(자리만)'}  {bk.model} {bk.precision} ctx={bk.max_context} "
-                      f"동시={bk.concurrency}{key}  {bk.base_url}")
+                      f"동시={bk.concurrency}{key}  {redact_url(bk.base_url)}")   # 판 185: user:password@ 가림
             return 0
         if a.cmd == "rewind":
             from .checkpoint import Checkpoints

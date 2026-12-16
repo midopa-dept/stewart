@@ -9,6 +9,7 @@ PYTHONHASHSEED=0 두 번 떠 cmp 같은 값(12-09, 내부 스크립트로 셈).
 판 179 E11 금은 test_u180_bytes.GOLD 와 같다.
 """
 
+# SW-59: S4(공개 키 읽기를 끈 변형)의 금은 비밀 꼴 파일 알림을 영어표(entr.py)에 넣어 바뀌었다 — 옛 금 6f9f8e03…(한국어 알림이 그대로 나감).
 import unittest
 
 from tests import test_u179_e9_bytes as E
@@ -27,12 +28,12 @@ G183_E9C = {"S1": (4, "c2b86ba032e4510e27466b1edd3de4d26b57eb6aebba7fb86ffe86cd9
 G179_E11 = {"S1": (4, "6744344c38e1511984d295e9b3a412d3db6bc2ed43be32c7119367f4531815cd"),
         "S2": (3, "ffa444118ae7dab31063b63e99ac06e8511c15f2008c217790f87314aeb65a23"),
         "S3": (13, "0c3c1d37e030b4f4ff4cf3da78c0647fcfd6cf7dfb80aba555fb1b143101e102"),
-        "S4": (6, "6f9f8e0381a68deb6f66aaffaefe600de0b5d6ac6debd5a65759f1426bf06510"),
+        "S4": (6, "08d8eea66b8f5342181ede437fee083a8929f686ab8cb60979adb87eba99db42"),
         "S5": (6, "22ab47e532da4f23db8bbf3add02b89b58211d7e7c45e1dd323d5114e59d98fc")}
 G179_E9C = {"S1": (4, "0c5c29f6daf8549cba34f9f308f7f20783c4c290f260189a30f55120ad9746cb"),
         "S2": (3, "ffa444118ae7dab31063b63e99ac06e8511c15f2008c217790f87314aeb65a23"),
         "S3": (13, "89c89120be6ab249383695a6cabc5ec643f26accd75d80c84a00d08fe98c0208"),
-        "S4": (6, "6f9f8e0381a68deb6f66aaffaefe600de0b5d6ac6debd5a65759f1426bf06510"),
+        "S4": (6, "08d8eea66b8f5342181ede437fee083a8929f686ab8cb60979adb87eba99db42"),
         "S5": (6, "524c7e6242e9a9f0f4114aff2a536bb565788b68d121897da6725dc20308125c")}
 ALL_OFF = {**E.OFF180, **E.OFF181, **E.OFF182, **E.OFF183, **E.OFF184}
 E11, E9C = E.E9, {**E.E9, **E.OFF179}

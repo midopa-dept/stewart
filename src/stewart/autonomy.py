@@ -235,18 +235,27 @@ def find_tests(workdir) -> list[str]:
     return seen[:3]
 
 
-def evidence(calls: list[dict]) -> str | None:
-    """확인 근거가 없으면 그 까닭 키(why_changed | why_none), 있으면 None. calls = 이번 차례 도구 호출(차례 순)."""
+def _ran_shell(c: dict) -> bool:
+    """실제로 돈 run_shell 호출인가. 거부(denied) · 인자 파싱 실패 · 없는 도구(프로필에 run_shell 이 없어 돌지 않음)는 근거가 아니다."""
+    if c.get("name") != "run_shell" or c.get("denied") or c.get("parse_error") or c.get("unknown_tool"):
+        return False
+    return not str(c.get("result") or "").startswith("없는 도구:")
+
+
+def evidence(calls: list[dict], tools: list[str] | None = None) -> str | None:
+    """확인 근거가 없으면 그 까닭 키(why_changed | why_none), 있으면 None. calls = 이번 차례 도구 호출(차례 순).
+    tools = 이 차례에 쓸 수 있는 도구 이름(주면). 거기에 run_shell 이 없으면 why_none 은 걸지 않는다 — 실행할 길이 없는
+    읽기 전용 프로필에 "실행으로 확인한 근거가 없다"를 넣지 않는다(SW-53 2단계에서 찾음). why_changed 는 그대로."""
     last_write = last_run = -1
     for i, c in enumerate(calls):
         if c.get("name") in ("write_file", "edit_file", "multi_edit", "notebook_edit") and c.get("ok"):
             last_write = i
-        elif c.get("name") == "run_shell" and not c.get("denied") and not c.get("parse_error"):
+        elif _ran_shell(c):
             last_run = i
     if last_write >= 0 and last_run < last_write:
         return "why_changed"
     if last_run < 0:
-        return "why_none"
+        return None if tools is not None and "run_shell" not in tools else "why_none"
     return None
 
 
@@ -256,7 +265,7 @@ def evidence_cmd(calls: list[dict]) -> str | None:
     for i, c in enumerate(calls):
         if c.get("name") in ("write_file", "edit_file", "multi_edit", "notebook_edit") and c.get("ok"):
             last_write, cmd = i, None
-        elif c.get("name") == "run_shell" and not c.get("denied") and not c.get("parse_error") and i > last_write:
+        elif _ran_shell(c) and i > last_write:
             try:
                 import json
                 cmd = str(json.loads(c.get("raw_arguments") or "{}").get("command") or "")

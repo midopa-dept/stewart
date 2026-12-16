@@ -14,12 +14,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}\Z")   # 판 185: $ 는 끝 줄바꿈 앞에서도 맞는다 → \Z
 BACKEND_KEYS = {"base_url": str, "model": str, "concurrency": int, "provider": str, "max_context": int,
                 "api_key_keychain": str, "api_key_env": str}
 TIER_KEYS = {"backend": str, "max_usd_day": float, "max_usd_chat": float, "max_tokens_day": int, "manual": bool, "budget": int, "use": str,
              "reasoning_effort": str, "tools": list, "tools_deny": list}   # 판 153: 생각 깊이·도구 부분집합(사용자가 꾸미는 꼴), 판 154: 거부 목록
-TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
+TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,40}\Z")   # 판 185: 같음("run_shell\n" 이 tools_deny 에 들어가 거부가 빠졌다)
 
 
 def _clean(fields: dict, spec: dict, what: str) -> dict:
@@ -38,9 +38,9 @@ def _clean(fields: dict, spec: dict, what: str) -> dict:
             continue
         try:
             v = (v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")) if t is bool else t(v)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):   # 판 185: int(inf) 의 OverflowError 도 ValueError 로(외부 검토 지적)
             raise ValueError(f"{what} 칸 {k} 는 {t.__name__} 값이어야 한다") from None
-        if t in (int, float) and v < 0:
+        if t in (int, float) and not v >= 0:              # 판 185: NaN 도 '0 이상'이 아니다(v < 0 은 NaN 을 지나보냈다)
             raise ValueError(f"{what} 칸 {k} 는 0 이상")
         if k == "base_url" and not re.match(r"^https?://", v):
             raise ValueError("주소는 http:// 또는 https:// 로 시작한다")

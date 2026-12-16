@@ -121,10 +121,11 @@ class Backend:
         return None
 
     def public(self) -> dict:
-        """기록용(키 값은 넣지 않는다)."""
+        """기록용(키 값은 넣지 않는다). 판 185: base_url 의 user:password@ 도 가린다(run meta · record.md 머리줄 · probe)."""
+        from .webfetch import redact_url
         return {
             "name": self.name,
-            "base_url": self.base_url,
+            "base_url": redact_url(self.base_url),
             "model": self.model,
             "model_file": self.model_file,
             "precision": self.precision,
@@ -374,7 +375,8 @@ TOP_KEYS = {"name", "description", "system", "tools", "workdir", "max_steps", "m
             "think_max_tokens", "think_sampling", "extra_write_dirs", "read_outside",
             "review_on_stop", "ask_check", "baseline_diff", "todo_check", "todo_remind_every",
             "reflect_on_fail", "reflect_max", "reflect_max_tokens", "host_gui", "hub_role", "env_block", "surface",
-            "run_code_ask", "run_code_timeout", "code_python"}
+            "run_code_ask", "run_code_timeout", "code_python",
+            "oneshot", "oneshot_files", "oneshot_temperature", "oneshot_thinking", "oneshot_max_tokens", "oneshot_max_chars"}   # SW-59 ③
 SECRET_KEYS = {"globs", "extra", "allow"}
 
 

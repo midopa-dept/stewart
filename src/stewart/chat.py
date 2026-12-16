@@ -35,7 +35,7 @@ from .config import Backend, Profile
 from .engine import EMPTY_NOTE, LENGTH_NOTE, REPEAT_NUDGE, REPEAT_THINK_NOTE, REPEAT_STOP, _git_rev, empty_length, empty_stop, memory_for, web_search_config
 from .record import Recorder
 from .resume import prepare, save_messages
-from . import bounds as BND, hooks as HK, memory as MEM, modes as M, think as TH
+from . import bounds as BND, carve as CV, hooks as HK, memory as MEM, modes as M, think as TH
 from . import unattended as UN
 from . import autonomy as AU
 from . import facts as FX
@@ -273,8 +273,9 @@ def _arg_summary(name: str, args: dict) -> str:
         return f"{args.get('pattern', '')!r} in {args.get('path', '.')}"
     if name == "web_search":
         return repr(args.get("query", ""))
-    if name == "web_fetch":
-        return _one_line(str(args.get("url", "")), 140)
+    if name == "web_fetch":   # 판 185: 화면(캡처돼 나눠질 수 있다)에 user:password@ 를 보이지 않는다
+        from .webfetch import redact_url
+        return _one_line(redact_url(str(args.get("url", ""))), 140)
     return _one_line(json.dumps(args, ensure_ascii=False), 120)
 
 
@@ -551,6 +552,9 @@ class ChatSession:
             self._env_note = AU.env_note(self.env_info, self.plang, AU.find_tests(profile.workdir))
         if self._env_note and (profile.raw or {}).get("env_block") == "date":   # 판 118: 대화 자리는 날짜만
             self._env_note = f"[엔진이 붙인 환경 정보 — 과제가 아니다]\n오늘 날짜: {self.env_info['date']}"
+        from . import carve as _CV
+        if self._env_note and _CV.no_shell(self.tool_names):   # SW-59 ②: run_shell 없는 자리에 셸 · 파이썬 줄을 알리지 않는다
+            self._env_note = _CV.drop_shell_lines(self._env_note)
         if self.forge is not None and not (self.slim is not None and "forge_remote" in self.disabled_tools):
             system += "\n\n" + FG.note(self.forge)
         if self.code_off:   # 판 118: 코드 실행이 꺼진 까닭(사람에게 그대로 말하게)
@@ -584,7 +588,7 @@ class ChatSession:
         self._hook_ctx = self.hk.session_start("chat", "") if self.hk.has("SessionStart") else ""
         from . import longrun as LR   # 판 172: 접기 갈아 끼우기 · 출력 줄이기 · 진행 노트 · 상한 앞 알림 · 엔진 시험
         self.lr = LR.settings(lean=self.lean)
-        self.lr["linecut"] = bool(self.unattended) and LR._on(LR.ENV_LINECUT)   # 판 179 P1(무인 기본 켬)
+        self.lr["linecut"] = LR.linecut_mode() if self.unattended else False   # 판 179 P1(무인 기본 켬 "cut") · SW-59 ④ whole
         self.summ_backend, lr_err = LR.side_backend(self.lr, backend)
         if lr_err:
             self.ui.warn("  " + lr_err)
@@ -616,6 +620,9 @@ class ChatSession:
         self._hanja_turns: list[int] = []   # 차례마다 최종 답의 한자 글자 수(허브 대화 길에는 언어 검사가 없어 세기만)
         self._repeat_stop = False
         self.guard = G.LoopGuard()
+        from . import carve as _CV
+        if _CV.no_shell(self.tool_names):   # SW-59 ②
+            self.guard.streak_nudge = False
         self._guard_hit = 0
         self._guard_tc = None
         self._blocked = {}
@@ -1004,7 +1011,7 @@ class ChatSession:
                     ok_read = ans.lower() in ("y", "yes", "ㅇ", "네")
                 if not ok_read:
                     tc.update(ok=False, elapsed_s=0.0, denied=True, secret=True,
-                              result=f"[엔진] {', '.join(sec[:3])} 은 비밀 꼴 파일이다. {ST.NAMES_ONLY_HINT}")
+                              result=ST.SECRET_READ_NOTE.format(paths=", ".join(sec[:3])))
                     self.ui.warn(f"    비밀 꼴 파일 내용 읽기라 돌리지 않았다: {', '.join(sec[:3])}")
                     return tc
         if name in getattr(self, "disabled_tools", ()):
@@ -1012,7 +1019,7 @@ class ChatSession:
             self.ui.warn(f"    꺼진 도구: {name}")
             return tc
         if name not in self.tool_names:
-            tc.update(ok=False, result=T.unknown_tool(name, self.tool_names), elapsed_s=0.0)
+            tc.update(ok=False, result=T.unknown_tool(name, self.tool_names), elapsed_s=0.0, unknown_tool=True)
             self.ui.warn("    없는 도구")
             return tc
         if name == clarify.NAME:
@@ -1430,7 +1437,7 @@ class ChatSession:
                 self.st["think_off_prefills"] = self.st.get("think_off_prefills", 0) + 1
                 return pre
             if note:
-                self.messages.append({"role": "user", "content": note})
+                CV.add_note(self.messages, note)   # SW-59 ①(기본 끔이면 지금처럼 user 말)
             mt["thinking"] = False
             return None
         while True:
@@ -1892,7 +1899,7 @@ class ChatSession:
             self.ui.dim(f"  (생각이 남은 몫 {info['limit']} 토큰도 넘음 → 그때까지의 생각을 앞채움으로 붙여 답으로 잇는다)")
             return None
         self.ui.dim(f"  (생각이 예산 {info['limit']} 토큰에 닿음 → 그때까지의 생각 {len(kept)}자를 넣고 다음 행동으로)")
-        self.messages.append({"role": "user", "content": TBG.note(self.plang, bud["budget"], kept or "(없음)")})
+        CV.add_note(self.messages, TBG.note(self.plang, bud["budget"], kept or "(없음)"))   # SW-59 ①
         return None
 
     def _prefill_fallback(self, step: int, bud: dict, pre: dict, why: str, status=None) -> None:
@@ -1902,7 +1909,7 @@ class ChatSession:
         self.st["prefill_fallbacks"] = self.st.get("prefill_fallbacks", 0) + 1
         self.rec.event("think_budget_prefill", step=step, ok=False, why=why, fallback="residual",
                        **({"status": status} if status is not None else {}), session_residual=self._prefill_broken)
-        self.messages.append({"role": "user", "content": TBG.note(self.plang, bud["budget"], kept or "(없음)")})
+        CV.add_note(self.messages, TBG.note(self.plang, bud["budget"], kept or "(없음)"))   # SW-59 ①
 
     def _thinkoff_fallback(self, step: int, pre: dict, src: dict, mt: dict, why: str, status=None) -> int:
         """판 180 안전 길: 생각 끔 앞채움이 오류 · 빈 답 — 그 걸음은 옛 길로 간다. 돌려줌 = 판 171 이음 수에 더할 값.
@@ -2397,6 +2404,9 @@ class ChatSession:
                         pass
                 if think:
                     srec["reasoning_content"] = think
+                    bc = TH.budget_check(self.tks, think)   # SW-59 ⑤: 서버 생각 예산을 지켰나(예산이 없으면 None)
+                    if bc is not None:
+                        self.rec.event("server_think_budget", step=step, **bc)
                     if not self.stream:   # 스트리밍이면 화면이 이미 생각을 보였다(허브 생각 블록·TUI 글자 수)
                         self.ui.dim(f"  (생각 {len(think)}자)")
                 if content.strip() and not streamed:   # 도구와 함께 온 글: 허브 화면은 그대로(걸음 사이 말), 터미널은 한 줄
@@ -2638,7 +2648,7 @@ class ChatSession:
                         and IN.intent_only(self._raw_text, content, len(self._turn_calls))):   # 말만 하고 멈춤: 한 번 되돌린다
                     self._intent_nudged = True
                     self.st["intent_nudges"] = self.st.get("intent_nudges", 0) + 1
-                    self.messages.append({"role": "user", "content": IN.NOTE})
+                    CV.add_note(self.messages, IN.NOTE)   # SW-59 ①
                     srec["note"] = "할 일을 말로만 하고 끝냄 → 도구로 하게 되돌림"
                     self.rec.event("step", step=step, new_messages=self.messages[n_before:], response=srec)
                     self.rec.md_step(step, srec)
@@ -3264,6 +3274,32 @@ class ChatSession:
         self.comp = self._new_compactor()
         self.rec.event("context_budget", tokens=tokens, window=self.backend.budget())
         return self.backend.budget()
+
+    def switch_backend(self, backend: Backend, model_id: str | None = None) -> None:
+        """SW-64: 대화 도중 백엔드를 갈아 끼운다(ACP session/set_model) — 이력 · 기록 · 도구는 그대로, 다음 요청부터 새 params(예산 · 온도).
+        누계(used · spend)는 같은 것을 쓴다(set_budget 과 같은 꼴). 같은 서버(base_url · model)면 문맥 길이를 묻지 않고 옮긴다.
+        문맥 예산(set_budget)은 풀린다 — 새 백엔드 설정 그대로."""
+        old = getattr(self, "_backend0", None) or self.backend
+        if backend is old:
+            return
+        if (backend.base_url, backend.model) == (old.base_url, old.model) and old.configured_context is not None:
+            backend.configured_context, backend.served_max_len = old.configured_context, old.served_max_len
+            if old.served_max_len:
+                backend.max_context, backend.context_source = old.max_context, old.context_source
+            self.ctx = {**self.ctx, "used": backend.max_context}
+        else:
+            self.ctx = sync_context(backend)
+        backend.used = old.used
+        if getattr(old, "spend", None) is not None:
+            backend.spend = old.spend
+        if self.summ_backend is old or self.summ_backend is self.backend:   # 접기 모델이 본 백엔드(same)였으면 따라간다
+            self.summ_backend = backend
+        self._backend0 = None
+        self.backend = backend
+        from . import hanja as HJ
+        self.hguard = HJ.Guard.for_backend(backend)
+        self.comp = self._new_compactor()
+        self.rec.event("backend_switch", model_id=model_id, from_backend=old.name, to_backend=backend.name, backend=backend.public())
 
     def undo_turn(self, turn: int, files: bool = True, cut: bool = True) -> dict:
         """판 105(SW-45 ①): 차례 turn 을 되감는다 — files 면 파일을 그 차례 시작 때로(그 뒤 차례들의 도구 쓰기 포함, 셸이 바꾼 것은 못 되돌림),

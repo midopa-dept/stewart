@@ -10,6 +10,7 @@ test_u177_d2b_bytes 의 가짜 모델 길(one)을 그대로 쓴다. 대본 셋:
 import os
 import shutil
 import tempfile
+# SW-59: S4(공개 키 읽기를 끈 변형)의 금은 비밀 꼴 파일 알림을 영어표(entr.py)에 넣어 바뀌었다 — 옛 금 6f9f8e03…(한국어 알림이 그대로 나감).
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,7 +21,7 @@ from tests.test_u177_d2b_bytes import tc
 GOLD = {"S1": (4, "0c5c29f6daf8549cba34f9f308f7f20783c4c290f260189a30f55120ad9746cb"),
         "S2": (3, "ffa444118ae7dab31063b63e99ac06e8511c15f2008c217790f87314aeb65a23"),
         "S3": (13, "89c89120be6ab249383695a6cabc5ec643f26accd75d80c84a00d08fe98c0208"),
-        "S4": (6, "6f9f8e0381a68deb6f66aaffaefe600de0b5d6ac6debd5a65759f1426bf06510")}
+        "S4": (6, "08d8eea66b8f5342181ede437fee083a8929f686ab8cb60979adb87eba99db42")}
 E9 = {"STEWART_CHECK_ON_STOP": "0", "STEWART_THINK_BUDGET": "2000", "STEWART_THINK_BUDGET_TIME": "1", "STEWART_ARG_CAP": "1500"}
 OFF179 = {"STEWART_OUTPUT_LINECUT": "0", "STEWART_THINK_BUDGET_SECS": "0", "STEWART_THINK_CUT_MODE": "residual",
           "STEWART_ACCEPT_CHECK": "0", "STEWART_ACT_NUDGE": "0"}

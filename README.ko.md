@@ -42,6 +42,8 @@ A small agent runner that lets a model you host work on a local folder.
 - [어떻게 도나](#어떻게-도나)
 - [쓰는 길](#쓰는-길)
   - [대화 자리](#대화-자리)
+  - [ACP 에이전트](#acp-에이전트)
+  - [켜야 도는 손잡이(기본 끔)](#켜야-도는-손잡이기본-끔)
 - [웹 허브](#웹-허브)
 - [모델이 쓰는 도구](#모델이-쓰는-도구)
   - [작업자 등급](#작업자-등급)
@@ -103,6 +105,7 @@ vLLM·llama.cpp 같은 OpenAI 호환 서버(또는 Anthropic Messages API)에 �
 | `stewart parlando` | 대화 자리(`chat -p talk`). 묻고 찾고 정리해 건네는 자리입니다(아래 절) |
 | `stewart hub` | 같은 일을 브라우저 화면으로 합니다. 메인 대화 하나에 작업자 세션을 여럿 붙일 수 있습니다 |
 | `stewart run` | 과제 하나를 사람 없이 끝까지 돌립니다(`auto` 또는 `--plan`) |
+| `stewart acp` | 표준 ACP(Agent Client Protocol) 에이전트로 stdio 에서 돕니다. ACP 를 쓰는 에디터 · 에이전트 앱이 띄웁니다(아래 절) |
 
 그 밖의 명령: `ping`(서버 확인), `backends`, `profiles`, `rewind`(되돌리기), `dream`(기억 정리), `sessions`(허브의 지난 세션 정리), `hub-user`(허브 계정), `organize`(폴더 정리 계획), `queue`·`bench`(여러 과제 돌리기), `improve`(지난 대화로 배워 두기), `train`(학습 자료 내보내기·teacher 돌리기), `adapter`(LoRA 어댑터 보기). 모두 `stewart <명령> --help` 로 볼 수 있습니다.
 
@@ -122,6 +125,30 @@ parlando 는 악보에 적는 말로, '말하듯'이라는 뜻입니다. 이야�
   - 울타리 안 파이썬은 stewart 를 돌리는 파이썬의 바탕 인터프리터입니다(프로젝트 가상 환경이 아니어서 의존성·프로젝트 코드가 울타리 안에 보이지 않습니다).
   - 메모리는 2GB 상한을 걸어 보지만 macOS 는 이 상한을 받아 주지 않을 수 있습니다. 그때는 시간 상한만 있습니다.
   - 다른 꾸러미(matplotlib 등)는 프로필 `code_python` 에 그 꾸러미가 깔린 파이썬 경로를 적습니다. 매번 묻게 하려면 `run_code_ask = true`.
+
+### ACP 에이전트
+
+`stewart acp` 는 표준 입출력에서 JSON-RPC 2.0 으로 ACP(Agent Client Protocol)를 말합니다. ACP 에이전트를 띄우는 클라이언트라면 stewart 를 그 에이전트로 쓸 수 있습니다.
+
+- 받는 요청: `initialize` · `session/new` · `session/prompt`(흘려보내기) · `session/close` · `session/set_model`. 받는 알림: `session/cancel`.
+- 확인이 필요할 때(이 명령을 실행할까 · 작업 폴더 밖 쓰기 · 단계 더)는 stewart 가 클라이언트에 `session/request_permission` 을 보냅니다.
+- 대화 세션은 첫 prompt 때 만듭니다. 모델 목록 찾기(`initialize` · `session/new` 만)는 모델 서버에 아무것도 보내지 않고 기록 폴더도 만들지 않습니다.
+- 기본은 모델 한 줄이고, 실제로 쓰는 프로필 · 모드로 이름을 짓습니다(`stewart-chat`, "stewart · chat · edits"). `--model-id` · `--model-name` 으로 바꿀 수 있지만, 이름을 바꿔도 프로필이 할 수 있는 일은 그대로입니다.
+- `--models <toml>` 이면 여러 줄을 알립니다. 줄마다 `profile` · `backend` 를 따로 둡니다(예: 생각 예산 · 온도가 다른 줄). `session/set_model` 로 대화 도중 줄을 바꾸고, 새 값은 다음 prompt 부터 실립니다.
+  - 같은 프로필, 다른 백엔드: 백엔드만 갈아 끼웁니다. 이력 · 기록 폴더 · 도구는 그대로입니다.
+  - 다른 프로필: 이력은 넘기지만 새 프로필로 세션과 기록 폴더를 새로 만듭니다. 그래서 도구 · 지시문 · 권한이 바뀔 수 있습니다.
+- 클라이언트가 붙이는 고정 인자는 버리고, `--version` 은 한 줄을 냅니다.
+
+### 켜야 도는 손잡이(기본 끔)
+
+모두 끄면 요청은 이전과 바이트가 같습니다. 예외는 영어 과제의 엔진 알림 두 줄(명령 없음 · 비밀 꼴 파일)로, 이제 영어로 나갑니다.
+
+- `STEWART_THINKING_BUDGET_KEY`: 서버 생각 예산을 싣는 키(`vllm` · `strata` · `llamacpp` · `all`).
+- `STEWART_OUTPUT_LINECUT=whole`: 도구 출력을 줄일 때 줄 안을 자르지 않고 줄을 통째로 뺍니다. 다만 한 줄이 상한의 45%를 넘으면 그 줄은 가운데를 자릅니다.
+- `STEWART_COMPACT_CLIP_LINES`: 접을 때 줄을 통째로 남깁니다.
+- `STEWART_KIND_AWARE`: JSON 답에는 언어 검사를 건너뛰고, 셸 없는 프로필에서는 셸 안내와 "읽기만 N단계" 재촉을 뺍니다.
+- `STEWART_NOTE_IN_TOOL`: 엔진 알림을 따로 user 말로 넣지 않고 바로 앞 도구 결과 꼬리에 붙입니다.
+- 프로필 `oneshot = true`: 파일을 넣은 단발 요청, 도구 없음.
 
 ## 웹 허브
 

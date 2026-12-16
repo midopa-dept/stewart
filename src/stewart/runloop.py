@@ -53,6 +53,7 @@ class RunExtras:
         self.limit_on = ux and LR._on(LR.ENV_LIMIT)
         self.autotest_on = ux and LR._on(LR.ENV_TEST)
         self.st: dict = {}
+        self.tool_names: list[str] | None = None   # patch() 에서 채운다(끝 확인은 run_shell 이 있을 때만)
         self.gate = {"n": 0, "asked": False, "verified": False, "tested": False}
         self.req = {"plan_n": 0, "planned": False, "ev_n": 0}
         self._last_note = None
@@ -62,6 +63,7 @@ class RunExtras:
 
     # ---- 준비 ----
     def patch(self, tool_defs: list, messages: list) -> list:
+        self.tool_names = [d["function"]["name"] for d in tool_defs]
         if self.rq["kinds"]:
             tool_defs = [RQ.todo_def(d, self.plang) if d["function"]["name"] == "todo_write" else d for d in tool_defs]
             if messages and messages[0].get("role") == "system":
@@ -220,8 +222,10 @@ class RunExtras:
         kind = note = None
         if not self.gate["asked"] and AU.asks_person(content):
             self.gate["asked"], kind, note = True, "ask", AU.note(self.plang, "gate_ask")
-        elif not self.gate["verified"] and AU.on(AU.ENV_GATE_VERIFY):
-            why = AU.evidence(calls)
+        elif (not self.gate["verified"] and AU.on(AU.ENV_GATE_VERIFY)
+              and (self.tool_names is None or "run_shell" in self.tool_names)):
+            # 할 수 없는 확인은 요구하지 않는다 — run_shell 이 없는 프로필은 확인 전체를 건너뛴다(대화 길 chat._auto_gate 와 같게)
+            why = AU.evidence(calls, self.tool_names)
             if why:
                 self.gate["verified"] = True
                 cmds = AU.find_tests(self.profile.workdir)

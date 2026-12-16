@@ -40,6 +40,8 @@ With the same Claude models on the same coding tasks, stewart used 0.69–0.77×
 - [How it works](#how-it-works)
 - [Ways to use it](#ways-to-use-it)
   - [Talk seat](#talk-seat)
+  - [ACP agent](#acp-agent)
+  - [Opt-in knobs (off by default)](#opt-in-knobs-off-by-default)
 - [Web hub](#web-hub)
 - [Tools the model gets](#tools-the-model-gets)
   - [Worker tiers](#worker-tiers)
@@ -101,6 +103,7 @@ Every run leaves a record, so you can check what the model said it did against t
 | `stewart parlando` | The talk seat (`chat -p talk`): ask, look things up, get things summarized and handed back (see below) |
 | `stewart hub` | The same work in a browser. One main conversation can start several worker sessions |
 | `stewart run` | Run one task to the end without a person (`auto` or `--plan`) |
+| `stewart acp` | Run as a standard ACP (Agent Client Protocol) agent over stdio, for editors and agent apps that speak ACP (see below) |
 
 Other commands: `ping` (check the server), `backends`, `profiles`, `rewind`, `dream` (memory upkeep), `sessions` (clean up past hub sessions), `hub-user` (hub accounts), `organize` (folder clean-up plans), `queue` and `bench` (run many tasks), `improve` (learn from past conversations), `train` (export training data, teacher runs), `adapter` (LoRA adapters). See `stewart <command> --help`.
 
@@ -120,6 +123,30 @@ parlando is a score marking meaning 'as if speaking'; this is the place where yo
   - The Python inside the sandbox is the base interpreter of the Python running stewart, not the project's virtual environment, so dependencies and project code stay out of view.
   - A 2 GB memory limit is attempted, but macOS may not honour it; in that case only the time limit applies.
   - For other packages (matplotlib and so on), set `code_python` in the profile to a Python that has them. Set `run_code_ask = true` to be asked every time.
+
+### ACP agent
+
+`stewart acp` speaks ACP (Agent Client Protocol) as JSON-RPC 2.0 over stdin and stdout, so a client that launches ACP agents can use stewart as one.
+
+- Requests it handles: `initialize`, `session/new`, `session/prompt` (streamed), `session/close` and `session/set_model`; notification: `session/cancel`.
+- When stewart needs a yes or no (run this command, write outside the work folder, more steps), it sends `session/request_permission` to the client.
+- The chat session is created at the first prompt. Listing models (`initialize` and `session/new` only) sends nothing to the model server and writes no run folder.
+- One model row by default, named after the profile and mode it really uses (`stewart-chat`, "stewart · chat · edits"). Change it with `--model-id` and `--model-name`; the name does not change what the profile may do.
+- `--models <toml>` lists several rows, each with its own `profile` and `backend` (for example a different thinking budget or temperature). `session/set_model` switches rows mid-conversation, and the change applies from the next prompt.
+  - Same profile, different backend: only the backend is swapped; history, record folder and tools stay.
+  - Different profile: the history is carried over, but a new session and a new record folder are made with the new profile, so tools, instructions and permissions can change.
+- Fixed arguments that some clients append are ignored, and `--version` prints one line.
+
+### Opt-in knobs (off by default)
+
+With all of these unset, requests are byte-identical to before, except that two engine notices on English tasks (no command found, secret-looking file) are now in English.
+
+- `STEWART_THINKING_BUDGET_KEY`: which key carries the server thinking budget (`vllm`, `strata`, `llamacpp` or `all`).
+- `STEWART_OUTPUT_LINECUT=whole`: shorten tool output by dropping whole lines instead of cutting inside lines; a single line longer than 45% of the limit is still cut in the middle.
+- `STEWART_COMPACT_CLIP_LINES`: keep whole lines when compacting.
+- `STEWART_KIND_AWARE`: skip the language check for JSON answers, and drop shell hints and the read-streak nudge for profiles without a shell.
+- `STEWART_NOTE_IN_TOOL`: attach engine notices to the end of the previous tool result instead of a separate user message.
+- Profile `oneshot = true`: one request with the files included and no tools.
 
 ## Web hub
 

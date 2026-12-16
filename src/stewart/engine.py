@@ -46,6 +46,13 @@ _HANGUL = re.compile(r"[\uac00-\ud7a3]")
 _LATIN = re.compile(r"[A-Za-z]")
 
 
+def _web_meta(web: dict) -> dict:
+    """실행 meta 의 web_search 칸: 검색 주소는 빼고 호스트만(판 185: user:password@ 는 *** 로 가린다)."""
+    from .webfetch import redact_url
+    u = redact_url(web.get("url") or "")
+    return {k: v for k, v in web.items() if k != "url"} | {"url_host": u.split("/")[2] if "://" in u else u}
+
+
 def hangul_ratio(text: str) -> float:
     """코드 블록·`인라인 코드`를 뺀 글자 중 한글 비율(한글/(한글+라틴)). 글자가 없으면 1."""
     t = re.sub(r"```.*?```", " ", text or "", flags=re.S)
@@ -71,6 +78,9 @@ def _language_problem(profile, content: str) -> str | None:
     if profile.language != "ko":
         return None
     if profile.output_format == "free":
+        from . import carve as CV
+        if CV.kind_aware() and CV.is_json_answer(content):   # SW-59 ②: 과제가 정한 JSON 답은 한국어 검사에서 뺀다
+            return None
         if hangul_ratio(content) < 0.3:
             return "최종 보고가 한국어가 아니다. 같은 내용을 한국어로 다시 써라(코드·파일 이름·명령은 그대로). 도구는 부르지 마라."
         return None
@@ -354,6 +364,9 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
     parent: 작업자(delegate)로 돌 때 부모가 주는 것 — cps(체크포인트 공유), env(웹 상한·기록 공유),
     ask(name, args) → 거부 사유|None(chat 부모의 확인 질문; 있으면 edits·ask 모드를 쓸 수 있다), on_call(name, args)(화면 줄)."""
     parent = parent or {}
+    from . import oneshot as OS
+    if not parent and OS.on(profile):   # SW-59 ③: 프로필 oneshot = true — 도구 없이 한 번 묻는 길(기본 없음)
+        return OS.run(profile, backend, task, rec, chat)
     # 판 170: 사람 없는 차례 — 맨 위 run 은 늘 무인(사람이 없다), 작업자는 부모 env 의 것을 따른다(chat 작업자는 사람 있음)
     un = (bool(getattr(parent["env"], "unattended", False)) if parent.get("env") is not None
           else ((not parent and UN.on()) if unattended is None else bool(unattended)))
@@ -479,7 +492,11 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
         tool_names = [d["function"]["name"] for d in tool_defs]
     if exec_mode == "plan":
         task = M.PLAN_NOTE + "\n\n" + task
-    task = envinfo.user_note(env_info) + "\n\n" + task
+    from . import carve as CV
+    enote = envinfo.user_note(env_info)
+    if CV.no_shell(tool_names):   # SW-59 ②: run_shell 없는 프로필에 셸 · 파이썬 줄을 알리지 않는다
+        enote = CV.drop_shell_lines(enote)
+    task = enote + "\n\n" + task
     messages: list[dict] = (prepare(history, system) if history else [{"role": "system", "content": system}]) \
         + [{"role": "user", "content": task}]
     hctx = hk.session_start("run", task) if hk.has("SessionStart") else ""
@@ -508,8 +525,7 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
         "max_consecutive_errors": profile.max_consecutive_errors, "output_format": profile.output_format,
         "max_tokens": max_tokens_info(profile, backend)[0], "max_tokens_src": max_tokens_info(profile, backend)[1],   # 판 169
         "action_check": profile.action_check or "stewart.check:allow_all", "exec_mode": exec_mode,
-        "web_search": ({k: v for k, v in web.items() if k != "url"} | {"url_host": web["url"].split("/")[2] if "://" in web["url"] else web["url"]})
-                      if web else ("꺼짐(검색 주소 없음)" if "web_search" in profile.tools else None),
+        "web_search": _web_meta(web) if web else ("꺼짐(검색 주소 없음)" if "web_search" in profile.tools else None),
         "memory_files": mem_log, "context": ctx, "think": tks,
         "memory": ({"dir": str(mem.dir), "subjects": [x["key"] for x in mem.subjects], "injected": mem_inject} if mem else None), "check_on_stop": stop_cfg, "env_info": env_info, "skills": SK.meta_log(skill_list),
         **({"agents": PC.agents_log(agents)} if agents else {}),
@@ -593,6 +609,8 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
     recent_fail: list[dict] = []        # 최근 실패 호출(되짚기에 붙일 사실)
     force_format = False
     guard = G.LoopGuard()   # 같은 호출·같은 결과 반복(성공 포함): 3·5 알림, 6 이면 도구 없이 최종 보고(force_final)
+    if CV.no_shell(tool_names):   # SW-59 ②: 읽기 전용 일꾼에게 "고치거나 시험을 돌려라" 재촉을 하지 않는다
+        guard.streak_nudge = False
     force_final = False
     asked: str | None = None   # ask_user 로 낸 질문
     skills_loaded: list[str] = []
@@ -1041,6 +1059,9 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
         think = msg.get("reasoning_content") or msg.get("reasoning")   # vLLM 새 판은 reasoning 칸(전에는 기록에 빠졌다)
         if think:
             srec["reasoning_content"] = think
+            bc = TH.budget_check(tks, think)   # SW-59 ⑤: 서버 생각 예산을 지켰나(예산이 없으면 None)
+            if bc is not None:
+                rec.event("server_think_budget", step=step, **bc)
         if choice.get("finish_reason") == "length":   # 잘린 단계의 생각 되풀이 지표(고리인지 긴 생각인지)
             srec["length_stats"] = {"think": repeat_stats(think or ""), "content": repeat_stats(content)}
 
@@ -1116,6 +1137,7 @@ def run(profile: Profile, backend: Backend, task: str, rec: Recorder, max_steps:
                         tc["req_hold"], tc["denied"] = True, "req_plan"
                     elif name not in tool_names:
                         result, ok = T.unknown_tool(name, tool_names), False
+                        tc["unknown_tool"] = True   # 끝 확인 근거에서 뺀다(autonomy._ran_shell)
                     elif name == clarify.NAME:
                         q = clarify.question_text(args)
                         if not q:

@@ -57,9 +57,11 @@ def _translate(pat: str) -> str:
                 out.append(re.escape(c))
             else:
                 body = pat[i + 1:j]
-                if body.startswith("!"):
-                    body = "^" + body[1:]
-                out.append("[" + body.replace("\\", "\\\\") + "]")
+                neg = body[:1] in ("!", "^")
+                body = body[1:] if neg else body
+                # 판 185: 클래스는 어떤 꼴이든 / 를 맞추지 않는다(경로 구분자는 와일드카드로 넘지 않는다 — gitignore · glob).
+                # 전에는 [!a] 가 [^a] 가 되어 / 를 맞췄다(x[!a]y 가 x/y 에 맞음, 명세 시험에서 드러남).
+                out.append("(?!/)[" + ("^" if neg else "") + body.replace("\\", "\\\\") + "]")
                 i = j
         elif c == "\\" and i + 1 < n:
             i += 1

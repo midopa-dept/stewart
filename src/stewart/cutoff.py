@@ -80,7 +80,9 @@ def _json_prefix(s: str) -> str | None:
             s = s[:i]
             break
         i += 1
-    s = re.sub(r"\\u[0-9a-fA-F]{0,3}$", "", s)
+    # 판 185: 끝의 끊긴 \u 는 escape 안 된 역빗금(앞 역빗금이 짝수 개)으로 시작할 때만 버린다 — escape 된 역빗금 쌍 뒤의
+    # 글자 u12 를 escape 로 읽어 지우던 것(외부 검토 지적, tests/test_pan185_json_prefix.py)
+    s = re.sub(r"(?<!\\)((?:\\\\)*)\\u[0-9a-fA-F]{0,3}$", r"\1", s)
     if (len(s) - len(s.rstrip("\\"))) % 2 == 1:   # 끝에 홀로 남은 역빗금(끊긴 escape)
         s = s[:-1]
     try:

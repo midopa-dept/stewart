@@ -31,6 +31,10 @@ ENV_OUT_MAX, ENV_OUT_MODE = "STEWART_TOOL_OUTPUT_MAX", "STEWART_TOOL_OUTPUT_MODE
 ENV_PROGRESS, ENV_LIMIT, ENV_TEST = "STEWART_PROGRESS", "STEWART_LIMIT_NOTE", "STEWART_AUTO_TEST"
 ENV_PROGRESS_NOTE = "STEWART_PROGRESS_NOTE"   # SW-52(12-12): 0 이면 자르기 접기 뒤 진행 노트를 대화 끝 user 말로 넣지 않는다(나머지 그대로)
 ENV_LINECUT = "STEWART_OUTPUT_LINECUT"   # 판 179 P1: 긴 줄은 가운데를 자르고 줄은 남긴다 · 생략 구간을 알린다(무인 기본 켬)
+# SW-59 ④: 값 whole — 줄을 통째로 남긴다(긴 줄의 가운데를 자르지 않음). 넘치면 머리 · 꼬리 · 오류 꼴 줄을 통줄로 고르고 생략한 줄 범위와
+# 다시 보는 명령을 알린다. 이미지 격자 · 표처럼 줄 안의 가운데가 뜻인 출력(dev16 #1)을 위해. 줄 하나가 상한의 45%를 넘을 때만 그 줄을 자른다.
+LINECUT_WHOLE = "whole"
+WHOLE_LINE_SHARE = 0.45
 LINE_MIN = 200           # 판 179: 줄당 상한의 바닥(글자)
 OUT_MAX_LEAN = 8000
 SIDE_MIN = 2000          # 옆 모델로 미리 요약할 도구 출력의 최소 글자 수
@@ -39,6 +43,14 @@ SIDE_QUEUE = 4           # 판 172.1: 미리 요약 대기 상한(넘치면 오�
 SIDE_TIMEOUT = 120.0     # 판 172.1: 미리 요약 요청 하나의 시간 상한(초)
 TEST_TIMEOUT = 300
 _ERR = re.compile(r"error|fail|traceback|exception|panic|fatal|warning|denied|not found|assert|오류|실패", re.I)
+
+
+def linecut_mode(env=None) -> str | None:
+    """STEWART_OUTPUT_LINECUT → None(끔 · 0) | "cut"(판 179 기본 켬) | "whole"(SW-59 ④)."""
+    v = str((os.environ if env is None else env).get(ENV_LINECUT, "")).strip().lower()
+    if v in ("0", "off", "false", "no"):
+        return None
+    return LINECUT_WHOLE if v == LINECUT_WHOLE else "cut"
 
 
 def _on(name: str, env=None) -> bool:
@@ -135,9 +147,10 @@ def reduce(text: str, max_chars: int) -> tuple[str, dict] | None:
     return head, {**meta, "errs": errs, "tail": tail}
 
 
-def reduced_text(text: str, max_chars: int, lang: str, saved: str | None, linecut: bool = False) -> tuple[str, dict] | None:
+def reduced_text(text: str, max_chars: int, lang: str, saved: str | None, linecut=False) -> tuple[str, dict] | None:
+    """linecut: False · None(머리 · 꼬리), True · "cut"(판 179 줄 남김 + 긴 줄 가운데 자름), "whole"(SW-59 ④ 줄 통째로)."""
     if linecut:
-        return reduced_lines(text, max_chars, lang, saved)
+        return reduced_lines(text, max_chars, lang, saved, whole=linecut == LINECUT_WHOLE)
     r = reduce(text, max_chars)
     if r is None:
         return None
@@ -174,7 +187,7 @@ def _ranges(nums: list[int]) -> list[list[int]]:
     return out
 
 
-def reduce_lines(text: str, max_chars: int) -> tuple[list[tuple[int, str]], dict] | None:
+def reduce_lines(text: str, max_chars: int, whole: bool = False) -> tuple[list[tuple[int, str]], dict] | None:
     """판 179 P1: (1) 긴 줄은 머리 70% · 꼬리 30% 를 남기고 가운데를 자른다(줄당 상한 = max(LINE_MIN, 0.9 × 상한 ÷ 줄 수)).
     (2) 그래도 넘으면 머리 · 꼬리 · 가운데 오류 꼴 줄을 통줄로 고른다. 남긴 (줄 번호, 글) 목록과 meta(생략 구간 포함). 줄일 것이 없으면 None."""
     if not max_chars or len(text) <= max_chars:
@@ -184,18 +197,20 @@ def reduce_lines(text: str, max_chars: int) -> tuple[list[tuple[int, str]], dict
         lines.pop()
     n = len(lines)
     lim = max(LINE_MIN, int(max_chars * 0.9 / max(1, n)))
+    if whole:   # SW-59 ④: 줄 안은 자르지 않는다(상한의 45%를 넘는 한 줄만)
+        lim = max(LINE_MIN, int(max_chars * WHOLE_LINE_SHARE))
     cut, ncut = [], 0
     for ln in lines:
         c, was = _cut_line(ln, lim)
         cut.append(c)
         ncut += was
     total = sum(len(c) + 1 for c in cut)
-    meta = {"chars": len(text), "lines": n, "mode": "linecut", "cut_lines": ncut, "line_limit": lim}
+    meta = {"chars": len(text), "lines": n, "mode": "whole" if whole else "linecut", "cut_lines": ncut, "line_limit": lim}
     errs = 0
     if total <= max_chars:
         keep = list(range(n))
     else:
-        meta["mode"] = "lines"
+        meta["mode"] = "whole-lines" if whole else "lines"
         head_n, tail_n, err_n = int(max_chars * 0.25), int(max_chars * 0.45), int(max_chars * 0.25)
         keep, used = [], 0
         i = 0
@@ -226,8 +241,8 @@ def reduce_lines(text: str, max_chars: int) -> tuple[list[tuple[int, str]], dict
     return [(k + 1, cut[k]) for k in keep], meta
 
 
-def reduced_lines(text: str, max_chars: int, lang: str, saved: str | None) -> tuple[str, dict] | None:
-    r = reduce_lines(text, max_chars)
+def reduced_lines(text: str, max_chars: int, lang: str, saved: str | None, whole: bool = False) -> tuple[str, dict] | None:
+    r = reduce_lines(text, max_chars, whole=whole)
     if r is None:
         return None
     rows, m = r

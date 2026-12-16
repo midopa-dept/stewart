@@ -111,7 +111,7 @@ class LoopGuard:
     def step_names(self, names: set[str]) -> str | None:
         """한 단계에서 부른 도구 이름들. 읽기만 하는 단계가 이어지면 알림 글."""
         self.read_streak = self.read_streak + 1 if names and names <= (READ_TOOLS - {"delegate"}) else 0
-        if self.read_streak in READ_STREAK_NUDGE:
+        if self.read_streak in READ_STREAK_NUDGE and getattr(self, "streak_nudge", True):   # SW-59 ②: 읽기 전용 자리는 끈다
             self.notes += 1
             return (f"[엔진] 읽기·찾기만 {self.read_streak}단계 이어졌다. 필요한 것을 읽었으면 고치거나 시험을 돌려라. "
                     "찾는 것이 안 나오면 찾는 방법(낱말, 경로)을 바꿔라.")
